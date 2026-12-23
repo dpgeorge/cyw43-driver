@@ -845,16 +845,18 @@ struct sdpcm_header_t {
     uint8_t reserved[2];
 };
 
-static inline bool cyw43_sdpcm_can_send(cyw43_int_t *self) {
+static inline bool cyw43_sdpcm_can_send(cyw43_int_t *self, uint32_t kind) {
+    // Flow control only applies to data.  The WLAN can assert it when a join fails, and then control
+    // packets must still be sent to recover.
     // Credits are 8-bit unsigned integers that roll over, so we are stalled while they are equal
-    return !self->wlan_flow_control
+    return (kind == CONTROL_HEADER || !self->wlan_flow_control)
            && self->wwd_sdpcm_last_bus_data_credit != self->wwd_sdpcm_packet_transmit_sequence_number;
 }
 
 // Wait until we are allowed to send.
 // If this needs to wait then it receives packets, which overwrites self->spid_buf.
-static int cyw43_sdpcm_wait_can_send(cyw43_int_t *self) {
-    if (cyw43_sdpcm_can_send(self)) {
+static int cyw43_sdpcm_wait_can_send(cyw43_int_t *self, uint32_t kind) {
+    if (cyw43_sdpcm_can_send(self, kind)) {
         return 0;
     }
 
@@ -882,7 +884,7 @@ static int cyw43_sdpcm_wait_can_send(cyw43_int_t *self) {
             cyw43_cb_defer_ethernet(self->cb_data, res_len >> 31, res_len & 0x7fffffff, res_buf);
             #endif
         }
-        if (cyw43_sdpcm_can_send(self)) {
+        if (cyw43_sdpcm_can_send(self, kind)) {
             // Process anything that was deferred, or has not been received yet.
             cyw43_cb_schedule_poll(self->cb_data);
             return 0;
@@ -982,11 +984,11 @@ static int cyw43_send_ioctl(cyw43_int_t *self, uint32_t kind, uint32_t cmd, size
 
     cyw43_ll_bus_sleep((void *)self, false);
 
-    if (!cyw43_sdpcm_can_send(self)) {
+    if (!cyw43_sdpcm_can_send(self, CONTROL_HEADER)) {
         // Waiting to send overwrites self->spid_buf, and buf usually points there, so save the payload.
         uint8_t payload[len + 1];
         memcpy(payload, buf, len);
-        int ret = cyw43_sdpcm_wait_can_send(self);
+        int ret = cyw43_sdpcm_wait_can_send(self, CONTROL_HEADER);
         if (ret != 0) {
             return ret;
         }
@@ -1037,7 +1039,7 @@ int cyw43_ll_send_ethernet(cyw43_ll_t *self_in, int itf, size_t len, const void 
     cyw43_ll_bus_sleep((void *)self, false);
 
     // Do this before putting the packet in self->spid_buf, because waiting overwrites it.
-    int ret = cyw43_sdpcm_wait_can_send(self);
+    int ret = cyw43_sdpcm_wait_can_send(self, DATA_HEADER);
     if (ret != 0) {
         return ret;
     }
