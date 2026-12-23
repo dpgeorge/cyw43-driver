@@ -413,7 +413,7 @@ static int cyw43_download_resource(cyw43_int_t *self, uint32_t addr, size_t len,
     uint32_t t_start = cyw43_hal_ticks_us();
     #endif
 
-    for (size_t offset = 0; offset < len; offset += block_size) {
+    for (size_t offset = 0; offset < len;) {
         CYW43_EVENT_POLL_HOOK;
 
         size_t sz = block_size;
@@ -421,9 +421,14 @@ static int cyw43_download_resource(cyw43_int_t *self, uint32_t addr, size_t len,
             sz = len - offset;
         }
         uint32_t dest_addr = addr + offset;
-        assert(((dest_addr & BACKPLANE_ADDR_MASK) + sz) <= (BACKPLANE_ADDR_MASK + 1));
-        cyw43_set_backplane_window(self, dest_addr);
+        // Don't let a transfer cross into the next backplane window.
+        // This matters when addr is not aligned to the block size, as on the CYW55500.
+        if ((dest_addr & BACKPLANE_ADDR_MASK) + sz > BACKPLANE_ADDR_MASK + 1) {
+            sz = BACKPLANE_ADDR_MASK + 1 - (dest_addr & BACKPLANE_ADDR_MASK);
+        }
         const uint8_t *src = (const uint8_t *)source + offset;
+        offset += sz;
+        cyw43_set_backplane_window(self, dest_addr);
         dest_addr &= BACKPLANE_ADDR_MASK;
         #if CYW43_USE_SPI
         dest_addr |= SBSDIO_SB_ACCESS_2_4B_FLAG;
@@ -451,16 +456,19 @@ static int cyw43_download_resource(cyw43_int_t *self, uint32_t addr, size_t len,
     t_start = cyw43_hal_ticks_us();
     #endif
 
-    for (size_t offset = 0; offset < len; offset += verify_block_size) {
+    for (size_t offset = 0; offset < len;) {
         size_t sz = verify_block_size;
         if (offset + sz > len) {
             sz = len - offset;
         }
         uint32_t dest_addr = addr + offset;
-        assert(((dest_addr & BACKPLANE_ADDR_MASK) + sz) <= (BACKPLANE_ADDR_MASK + 1));
+        if ((dest_addr & BACKPLANE_ADDR_MASK) + sz > BACKPLANE_ADDR_MASK + 1) {
+            sz = BACKPLANE_ADDR_MASK + 1 - (dest_addr & BACKPLANE_ADDR_MASK);
+        }
+        const uint8_t *src = (const uint8_t *)source + offset;
+        offset += sz;
         cyw43_set_backplane_window(self, dest_addr);
         cyw43_read_bytes(self, BACKPLANE_FUNCTION, dest_addr & BACKPLANE_ADDR_MASK, sz, buf);
-        const uint8_t *src = (const uint8_t *)source + offset;
         if (memcmp(buf, src, sz) != 0) {
             CYW43_WARN("fail verify at address 0x%08x:\n", (unsigned int)dest_addr);
             cyw43_xxd(sz, src);
