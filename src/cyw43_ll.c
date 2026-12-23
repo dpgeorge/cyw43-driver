@@ -793,7 +793,12 @@ static void cyw43_ll_wifi_parse_scan_result(cyw43_async_event_t *ev) {
         security |= CYW43_AUTH_FLAG_WEP_ENABLED;
     }
 
-    ev->u.scan_result.channel &= 0xff;
+    // The chanspec has the centre channel, which for bandwidths above 20MHz is not the AP's primary channel.
+    if (scan_res->bss.ctl_ch != 0) {
+        ev->u.scan_result.channel = scan_res->bss.ctl_ch;
+    } else {
+        ev->u.scan_result.channel &= 0xff;
+    }
     ev->u.scan_result.auth_mode = security;
 
     return;
