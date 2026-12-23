@@ -25,15 +25,68 @@
 #define CYW43_BT_UART_BAUDRATE_STARTUP (115200)
 #endif
 
+// Whether the BT controller detects the host's baud rate from the first HCI_Reset
+// ("autobaud").  The CYW55500 ROM starts in this mode when its CTS (the host's RTS) is
+// low as BT_REG_ON goes high, which hardware flow control takes care of.  In this mode
+// the ROM does not accept the Update_Baudrate (0xfc18) command, so if
+// CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE is defined, the host just switches to that
+// rate before powering on the controller.  921600 is known to work on the CYW55500.
+#ifndef CYW43_BT_UART_AUTOBAUD
+#define CYW43_BT_UART_AUTOBAUD (CYW43_CHIP_55500)
+#endif
+
+// Time to hold BT_REG_ON low before powering on the controller.
+#ifndef CYW43_BT_REG_ON_OFF_MS
+#if CYW43_CHIP_55500
+// Lets the BT buck regulator discharge (value from Zephyr's Infineon driver).
+#define CYW43_BT_REG_ON_OFF_MS (300)
+#else
+#define CYW43_BT_REG_ON_OFF_MS (100)
+#endif
+#endif
+
+// Time to wait after Launch_RAM before waiting for the patch firmware to raise CTS.
+#ifndef CYW43_BT_PATCH_LAUNCH_DELAY_MS
+#if CYW43_CHIP_55500
+// Value from Zephyr's Infineon driver.
+#define CYW43_BT_PATCH_LAUNCH_DELAY_MS (270)
+#else
+#define CYW43_BT_PATCH_LAUNCH_DELAY_MS (10)
+#endif
+#endif
+
+// Number of times to try the first HCI_Reset.
+#define CYW43_BT_HCI_RESET_ATTEMPTS (3)
+
 #ifdef CYW43_PIN_BT_DEV_WAKE
 #define CYW43_BT_SLEEP_TIMEOUT_MS (500)
 static uint32_t cyw43_bluetooth_sleep_ticks;
 #endif
 
 #define CYW43_BT_WAIT_CTS_LOW_TIMEOUT_US (200000)
-#define CYW43_BT_UART_READCHAR_BLOCKING_TIMEOUT_US (100000)
 
-#if defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE) || defined(CYW43_BT_UART_BAUDRATE_ACTIVE_USE)
+// Time to wait for the controller to become ready after BT_REG_ON goes high.
+#if CYW43_CHIP_55500
+// The datasheet gives about 65ms.
+#define CYW43_BT_POWER_ON_CTS_TIMEOUT_US (CYW43_BT_WAIT_CTS_LOW_TIMEOUT_US)
+#else
+#define CYW43_BT_POWER_ON_CTS_TIMEOUT_US (100000)
+#endif
+
+// Infineon's AIROC HCI firmware download app note allows 200ms for the
+// response to each Write_RAM and Launch_RAM command.
+#ifndef CYW43_BT_UART_READCHAR_BLOCKING_TIMEOUT_US
+#define CYW43_BT_UART_READCHAR_BLOCKING_TIMEOUT_US (200000)
+#endif
+
+// Whether the Update_Baudrate (0xfc18) command is used.
+#if (defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE) && !CYW43_BT_UART_AUTOBAUD) || defined(CYW43_BT_UART_BAUDRATE_ACTIVE_USE)
+#define CYW43_BT_USE_SET_BAUDRATE (1)
+#else
+#define CYW43_BT_USE_SET_BAUDRATE (0)
+#endif
+
+#if CYW43_BT_USE_SET_BAUDRATE
 
 static inline void cyw43_bluetooth_put_le16(uint8_t *buf, uint16_t val) {
     buf[0] = val;
@@ -130,7 +183,25 @@ static int cyw43_bluetooth_hci_cmd(int ogf, int ocf, size_t param_len, const uin
     return cyw43_bluetooth_hci_cmd_raw(cmd_buf, param_len, param_buf);
 }
 
-#if defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE) || defined(CYW43_BT_UART_BAUDRATE_ACTIVE_USE)
+// Send HCI_Reset, retrying if there is no valid response.  Under autobaud the first
+// reset is what the controller measures the baud rate from, and it may be lost.
+// Returns 0 on success.
+static int cyw43_bluetooth_hci_reset(int attempts) {
+    for (int i = 0; i < attempts; ++i) {
+        uint8_t cmd_buf[4] = { 0x01, 0x03, 0x0c, 0x00 };
+        int ret = cyw43_bluetooth_hci_cmd_raw(cmd_buf, 0, NULL);
+        if (ret >= 1 && cmd_buf[0] == 0) {
+            return 0;
+        }
+        // Discard anything left over from the failed attempt.
+        for (int n = 0; n < 256 && cyw43_hal_uart_readchar() >= 0; ++n) {
+        }
+    }
+    CYW43_WARN("cyw43_bluetooth_hci_reset: no response\n");
+    return -CYW43_EIO;
+}
+
+#if CYW43_BT_USE_SET_BAUDRATE
 static int cyw43_bluetooth_hci_set_baudrate(uint32_t baudrate) {
     uint8_t param_buf[6];
     cyw43_bluetooth_put_le16(param_buf, 0);
@@ -177,7 +248,7 @@ static int cyw43_bluetooth_download_firmware(const uint8_t *firmware, size_t fir
 
     // Delay for a little to let the patch firmware reset and pull CTS high,
     // and then wait for it to finish booting, waiting for CTS to go low.
-    cyw43_delay_ms(10);
+    cyw43_delay_ms(CYW43_BT_PATCH_LAUNCH_DELAY_MS);
     cyw43_bluetooth_wait_cts_low(400000);
 
     #ifdef CYW43_PIN_RFSW_SELECT
@@ -208,25 +279,45 @@ int cyw43_bluetooth_controller_init(void) {
 
     // Turn on the BT controller.
     cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+    #if CYW43_BT_UART_AUTOBAUD && defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE)
+    // The controller will match whatever rate the first HCI_Reset is sent at.
+    cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE);
+    #else
     cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_STARTUP);
-    cyw43_delay_ms(100);
+    #endif
+    cyw43_delay_ms(CYW43_BT_REG_ON_OFF_MS);
     cyw43_hal_pin_high(CYW43_PIN_BT_REG_ON);
-    cyw43_bluetooth_wait_cts_low(100000);
+    cyw43_bluetooth_wait_cts_low(CYW43_BT_POWER_ON_CTS_TIMEOUT_US);
 
     // Reset.
-    cyw43_bluetooth_hci_cmd(0x03, 0x0003, 0, NULL);
+    if (cyw43_bluetooth_hci_reset(CYW43_BT_HCI_RESET_ATTEMPTS) != 0) {
+        #if CYW43_BT_UART_AUTOBAUD
+        // Nothing else can work if the controller didn't lock on to the baud rate.
+        cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+        return -CYW43_EIO;
+        #endif
+    }
 
-    #ifdef CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE
+    #if defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE) && !CYW43_BT_UART_AUTOBAUD
     // Change baudrate to download firmware.
     cyw43_bluetooth_hci_set_baudrate(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE);
     cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE);
     #endif
 
     // Download the BT patch firmware.
-    cyw43_bluetooth_download_firmware(btfw_data, btfw_len);
+    int ret = cyw43_bluetooth_download_firmware(btfw_data, btfw_len);
+    #if CYW43_BT_UART_AUTOBAUD
+    if (ret != 0) {
+        cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+        return ret;
+    }
+    #else
+    (void)ret;
+    #endif
 
     #ifdef CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE
     // Change UART baudrate back to default after patch firmware boots.
+    // (With autobaud this is also needed: the patch firmware starts at the default rate.)
     cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_STARTUP);
     #endif
 
