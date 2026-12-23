@@ -2252,6 +2252,13 @@ int cyw43_set_monitor_mode(cyw43_ll_t *self, int value) {
 }
 #endif
 
+// Time to wait after some commands, for the firmware to act on them.
+#if CYW43_CHIP_55500
+#define CYW43_COMMAND_SETTLE_MS (0)
+#else
+#define CYW43_COMMAND_SETTLE_MS (50)
+#endif
+
 // Requires cyw43_ll_bus_init to have been called first
 int cyw43_ll_wifi_on(cyw43_ll_t *self_in, uint32_t country) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
@@ -2277,7 +2284,7 @@ int cyw43_ll_wifi_on(cyw43_ll_t *self_in, uint32_t country) {
     cyw43_put_le32(buf + 16, country & 0xffff);
     cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, 20, buf, WWD_STA_INTERFACE);
 
-    cyw43_delay_ms(50);
+    cyw43_delay_ms(CYW43_COMMAND_SETTLE_MS);
 
     #ifndef NDEBUG
     // Get and print CLM version
@@ -2292,9 +2299,11 @@ int cyw43_ll_wifi_on(cyw43_ll_t *self_in, uint32_t country) {
     // Set some WiFi config
     cyw43_write_iovar_u32(self, "bus:txglom", 0, WWD_STA_INTERFACE); // tx glomming off
     cyw43_write_iovar_u32(self, "apsta", 1, WWD_STA_INTERFACE); // apsta on
+    #if !CYW43_CHIP_55500
     cyw43_write_iovar_u32(self, "ampdu_ba_wsize", 8, WWD_STA_INTERFACE);
     cyw43_write_iovar_u32(self, "ampdu_mpdu", 4, WWD_STA_INTERFACE);
     cyw43_write_iovar_u32(self, "ampdu_rx_factor", 0, WWD_STA_INTERFACE);
+    #endif
 
     // This delay is needed for the WLAN chip to do some processing, otherwise
     // SDIOIT/OOB WL_HOST_WAKE IRQs in bus-sleep mode do no work correctly.
@@ -2315,12 +2324,12 @@ int cyw43_ll_wifi_on(cyw43_ll_t *self_in, uint32_t country) {
     memcpy(buf, "bsscfg:event_msgs", 18);
     cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, 18 + 4 + 19, buf, WWD_STA_INTERFACE);
 
-    cyw43_delay_ms(50);
+    cyw43_delay_ms(CYW43_COMMAND_SETTLE_MS);
 
     // Set the interface as "up"
     cyw43_do_ioctl(self, SDPCM_SET, WLC_UP, 0, NULL, WWD_STA_INTERFACE);
 
-    cyw43_delay_ms(50);
+    cyw43_delay_ms(CYW43_COMMAND_SETTLE_MS);
 
     return 0;
 }
@@ -2383,7 +2392,7 @@ int cyw43_ll_wifi_update_multicast_filter(cyw43_ll_t *self_in, uint8_t *addr, bo
 
     // write back address list
     cyw43_write_iovar_n(self, "mcast_list", 4 + MAX_MULTICAST_REGISTERED_ADDRESS * 6, buf, WWD_STA_INTERFACE);
-    cyw43_delay_ms(50);
+    cyw43_delay_ms(CYW43_COMMAND_SETTLE_MS);
 
     return 0;
 }
@@ -2465,7 +2474,9 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid
 
     uint8_t buf[2 + CYW43_WPA_SAE_MAX_PASSWORD_LEN];
 
+    #if !CYW43_CHIP_55500
     cyw43_write_iovar_u32(self, "ampdu_ba_wsize", 8, WWD_STA_INTERFACE);
+    #endif
 
     uint32_t wpa_auth = 0;
     if (auth_type == CYW43_AUTH_OPEN) {
