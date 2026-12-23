@@ -265,6 +265,13 @@ int cyw43_cb_read_host_interrupt_pin(void *cb_data) {
     #endif
 }
 
+void cyw43_cb_schedule_poll(void *cb_data) {
+    (void)cb_data;
+    if (cyw43_poll != NULL) {
+        cyw43_schedule_internal_poll_dispatch(cyw43_poll_func);
+    }
+}
+
 void cyw43_cb_ensure_awake(void *cb_data) {
     (void)cb_data;
     cyw43_sleep = CYW43_SLEEP_MAX;

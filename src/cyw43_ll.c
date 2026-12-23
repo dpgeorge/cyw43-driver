@@ -1392,6 +1392,8 @@ static int cyw43_do_ioctl(cyw43_int_t *self, uint32_t kind, uint32_t cmd, size_t
             #endif
             // it seems that res_len is always the length of the argument in buf
             memmove(buf, res_buf, len < res_len ? len : res_len);
+            // There may be more packets, and the WLAN won't notify us about them again.
+            cyw43_cb_schedule_poll(self->cb_data);
             return 0;
         } else if (ret == ASYNCEVENT_HEADER) {
             cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(res_len, res_buf));
@@ -2761,8 +2763,9 @@ int cyw43_ll_gpio_get(cyw43_ll_t *self_in, int gpio_n, bool *gpio_en) {
 // Is there work to do?
 bool cyw43_ll_has_work(cyw43_ll_t *self_in) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
-    int int_pin = cyw43_cb_read_host_interrupt_pin(self->cb_data);
-    return int_pin == host_interrupt_pin_active;
+    // If the last access got a packet then there may be more, without the interrupt being active.
+    return self->had_successful_packet
+           || cyw43_cb_read_host_interrupt_pin(self->cb_data) == host_interrupt_pin_active;
 }
 
 #if CYW43_ENABLE_BLUETOOTH

@@ -320,6 +320,7 @@ bool cyw43_ll_bt_has_work(cyw43_ll_t *self);
 int cyw43_cb_read_host_interrupt_pin(void *cb_data);
 void cyw43_cb_ensure_awake(void *cb_data);
 void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev);
+void cyw43_cb_schedule_poll(void *cb_data);
 void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf);
 
 // Low level methods used for bluetooth
