@@ -155,6 +155,12 @@
 
 // Miscellaneous configuration.
 
+// Maximum number of received packets to hold while waiting to be allowed to send.
+// These are pbufs allocated from the PBUF_POOL.
+#ifndef CYW43_RX_DEFER_MAX
+#define CYW43_RX_DEFER_MAX (8)
+#endif
+
 // No other options right now for TCP/IP stack.
 #ifndef CYW43_LWIP
 #define CYW43_LWIP (1)

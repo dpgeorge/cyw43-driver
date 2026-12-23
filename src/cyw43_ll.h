@@ -322,6 +322,9 @@ void cyw43_cb_ensure_awake(void *cb_data);
 void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev);
 void cyw43_cb_schedule_poll(void *cb_data);
 void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf);
+#if CYW43_LWIP
+void cyw43_cb_defer_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf);
+#endif
 
 // Low level methods used for bluetooth
 void cyw43_ll_write_backplane_reg(cyw43_ll_t *self_in, uint32_t addr, uint32_t val);

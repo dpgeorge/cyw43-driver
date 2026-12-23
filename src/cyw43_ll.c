@@ -845,64 +845,67 @@ struct sdpcm_header_t {
     uint8_t reserved[2];
 };
 
+static inline bool cyw43_sdpcm_can_send(cyw43_int_t *self) {
+    // Credits are 8-bit unsigned integers that roll over, so we are stalled while they are equal
+    return !self->wlan_flow_control
+           && self->wwd_sdpcm_last_bus_data_credit != self->wwd_sdpcm_packet_transmit_sequence_number;
+}
+
+// Wait until we are allowed to send.
+// If this needs to wait then it receives packets, which overwrites self->spid_buf.
+static int cyw43_sdpcm_wait_can_send(cyw43_int_t *self) {
+    if (cyw43_sdpcm_can_send(self)) {
+        return 0;
+    }
+
+    CYW43_VDEBUG("[CYW43;%u] STALL(%u;%u-%u)\n", (int)cyw43_hal_ticks_ms(), self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit);
+
+    uint32_t start_us = cyw43_hal_ticks_us();
+    uint32_t last_poke = start_us - 100000;
+    for (;;) {
+        uint32_t cur_us = cyw43_hal_ticks_us();
+        if (cur_us - last_poke >= 100000) {
+            CYW43_VDEBUG("STALL(%u;%u-%u): do poke at %u us\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, (unsigned int)(cur_us - start_us));
+            last_poke = cur_us;
+            #if !CYW43_USE_SPI
+            cyw43_write_backplane(self, SDIO_TO_SB_MAILBOX, 4, 1 << 3);
+            #endif
+        }
+        size_t res_len;
+        uint8_t *res_buf;
+        int ret = cyw43_ll_sdpcm_poll_device(self, &res_len, &res_buf);
+        if (ret == ASYNCEVENT_HEADER) {
+            cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(res_len, res_buf));
+        } else if (ret == DATA_HEADER) {
+            #if CYW43_LWIP
+            // Don't process it now due to possible reentrancy issues (eg sending another ETH as part of the reception)
+            cyw43_cb_defer_ethernet(self->cb_data, res_len >> 31, res_len & 0x7fffffff, res_buf);
+            #endif
+        }
+        if (cyw43_sdpcm_can_send(self)) {
+            // Process anything that was deferred, or has not been received yet.
+            cyw43_cb_schedule_poll(self->cb_data);
+            return 0;
+        }
+        if (cur_us - start_us > 1000000) {
+            CYW43_WARN("STALL(%u;%u-%u): timeout\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit);
+            return CYW43_FAIL_FAST_CHECK(-CYW43_ETIMEDOUT);
+        }
+        if (ret == -1) {
+            // There are no more packets to receive, so wait for the WLAN to notify us.
+            CYW43_SDPCM_SEND_COMMON_WAIT;
+        }
+    }
+}
+
 // buf must be writable and have:
 //  - SDPCM_HEADER_LEN bytes at the start for writing the headers
 //  - readable data at the end for padding to get to 64 byte alignment
+// The caller must make sure that cyw43_sdpcm_can_send() is true.
 static int cyw43_sdpcm_send_common(cyw43_int_t *self, uint32_t kind, size_t len, uint8_t *buf) {
     // validate args
     if (kind != CONTROL_HEADER && kind != DATA_HEADER) {
         return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
-    }
-
-    cyw43_ll_bus_sleep((void *)self, false);
-
-    // Wait until we are allowed to send
-    // Credits are 8-bit unsigned integers that roll over, so we are stalled while they are equal
-    if (self->wlan_flow_control || self->wwd_sdpcm_last_bus_data_credit == self->wwd_sdpcm_packet_transmit_sequence_number) {
-        CYW43_VDEBUG("[CYW43;%u] STALL(%u;%u-%u)\n", (int)cyw43_hal_ticks_ms(), self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit);
-
-        uint32_t start_us = cyw43_hal_ticks_us();
-        uint32_t last_poke = start_us - 100000;
-        for (;;) {
-            uint32_t cur_us = cyw43_hal_ticks_us();
-            if (cur_us - last_poke >= 100000) {
-                CYW43_VDEBUG("STALL(%u;%u-%u): do poke at %u us\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, (unsigned int)(cur_us - start_us));
-                last_poke = cur_us;
-                #if !CYW43_USE_SPI
-                cyw43_write_backplane(self, SDIO_TO_SB_MAILBOX, 4, 1 << 3);
-                #endif
-            }
-            size_t res_len;
-            uint8_t *res_buf;
-            int ret = cyw43_ll_sdpcm_poll_device(self, &res_len, &res_buf);
-            if (ret != -1) {
-                // CYW43_WARN("STALL(%u;%u-%u): got %d, %u\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, ret, res_len);
-            }
-            /*
-            if (ret == CONTROL_HEADER) {
-                // it seems that res_len is always the length of the argument in buf
-                memmove(buf, res_buf, len < res_len ? len : res_len);
-                return;
-            } else*/
-            if (ret == ASYNCEVENT_HEADER) {
-                cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(res_len, res_buf));
-            } else if (ret == DATA_HEADER) {
-                // Don't process it due to possible reentrancy issues (eg sending another ETH as part of the reception)
-                // printf("STALL: not processing ethernet packet\n");
-                // cyw43_tcpip_process_ethernet(self, res_len, res_buf);
-            } else if (ret >= 0) {
-                // printf("cyw43_do_ioctl: got unexpected packet %d\n", ret);
-            }
-            if (!self->wlan_flow_control && self->wwd_sdpcm_last_bus_data_credit != self->wwd_sdpcm_packet_transmit_sequence_number) {
-                // CYW43_WARN("STALL(%u;%u-%u): done in %u us\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit, (unsigned int)(cur_us - start_us));
-                break;
-            }
-            if (cur_us - start_us > 1000000) {
-                CYW43_WARN("STALL(%u;%u-%u): timeout\n", self->wlan_flow_control, self->wwd_sdpcm_packet_transmit_sequence_number, self->wwd_sdpcm_last_bus_data_credit);
-                return CYW43_FAIL_FAST_CHECK(-CYW43_ETIMEDOUT);
-            }
-            CYW43_SDPCM_SEND_COMMON_WAIT;
-        }
     }
 
     size_t size = SDPCM_HEADER_LEN + len;
@@ -977,6 +980,19 @@ static int cyw43_send_ioctl(cyw43_int_t *self, uint32_t kind, uint32_t cmd, size
         return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
     }
 
+    cyw43_ll_bus_sleep((void *)self, false);
+
+    if (!cyw43_sdpcm_can_send(self)) {
+        // Waiting to send overwrites self->spid_buf, and buf usually points there, so save the payload.
+        uint8_t payload[len + 1];
+        memcpy(payload, buf, len);
+        int ret = cyw43_sdpcm_wait_can_send(self);
+        if (ret != 0) {
+            return ret;
+        }
+        return cyw43_send_ioctl(self, kind, cmd, len, payload, iface);
+    }
+
     self->wwd_sdpcm_requested_ioctl_id += 1;
     uint32_t flags = ((((uint32_t)self->wwd_sdpcm_requested_ioctl_id) << CDCF_IOC_ID_SHIFT) & CDCF_IOC_ID_MASK)
         | kind | (iface << CDCF_IOC_IF_SHIFT);
@@ -1016,6 +1032,14 @@ int cyw43_ll_send_ethernet(cyw43_ll_t *self_in, int itf, size_t len, const void 
 
     if (SDPCM_HEADER_LEN + 2 + sizeof(struct sdpcm_bdc_header_t) + len > sizeof(self->spid_buf)) {
         return CYW43_FAIL_FAST_CHECK(-CYW43_EINVAL);
+    }
+
+    cyw43_ll_bus_sleep((void *)self, false);
+
+    // Do this before putting the packet in self->spid_buf, because waiting overwrites it.
+    int ret = cyw43_sdpcm_wait_can_send(self);
+    if (ret != 0) {
+        return ret;
     }
 
     // create header

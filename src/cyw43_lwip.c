@@ -219,6 +219,13 @@ void cyw43_cb_tcpip_init(cyw43_t *self, int itf) {
 }
 
 void cyw43_cb_tcpip_deinit(cyw43_t *self, int itf) {
+    // Discard any packets that haven't been processed.
+    while (self->rx_defer_len) {
+        pbuf_free(self->rx_defer[self->rx_defer_head]);
+        self->rx_defer_head = (self->rx_defer_head + 1) % CYW43_RX_DEFER_MAX;
+        --self->rx_defer_len;
+    }
+
     // Hook for any additional deinitialization than needs to be done.
     CYW43_CB_TCPIP_DEINIT_EXTRA(self, itf);
 
@@ -244,23 +251,66 @@ void cyw43_cb_tcpip_deinit(cyw43_t *self, int itf) {
     }
 }
 
-void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf) {
-    cyw43_t *self = cb_data;
+static struct pbuf *cyw43_alloc_ethernet(cyw43_t *self, int itf, size_t len, const uint8_t *buf) {
     struct netif *netif = &self->netif[itf];
     #if CYW43_NETUTILS
     if (self->trace_flags) {
         cyw43_ethernet_trace(self, netif, len, buf, NETUTILS_TRACE_NEWLINE);
     }
     #endif
-    if (netif->flags & NETIF_FLAG_LINK_UP) {
-        struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL);
-        if (p != NULL) {
-            pbuf_take(p, buf, len);
-            if (netif->input(p, netif) != ERR_OK) {
-                pbuf_free(p);
-            }
-            CYW43_STAT_INC(PACKET_IN_COUNT);
-        }
+    if (!(netif->flags & NETIF_FLAG_LINK_UP)) {
+        return NULL;
+    }
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_POOL);
+    if (p != NULL) {
+        pbuf_take(p, buf, len);
+        CYW43_STAT_INC(PACKET_IN_COUNT);
+    }
+    return p;
+}
+
+static void cyw43_input_ethernet(cyw43_t *self, int itf, struct pbuf *p) {
+    struct netif *netif = &self->netif[itf];
+    if (!(netif->flags & NETIF_FLAG_LINK_UP) || netif->input(p, netif) != ERR_OK) {
+        pbuf_free(p);
+    }
+}
+
+void cyw43_process_deferred_ethernet(cyw43_t *self) {
+    // Processing a packet can send a packet, which can add to the queue.
+    while (self->rx_defer_len) {
+        struct pbuf *p = self->rx_defer[self->rx_defer_head];
+        int itf = self->rx_defer_itf[self->rx_defer_head];
+        self->rx_defer_head = (self->rx_defer_head + 1) % CYW43_RX_DEFER_MAX;
+        --self->rx_defer_len;
+        cyw43_input_ethernet(self, itf, p);
+    }
+}
+
+void cyw43_cb_process_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf) {
+    cyw43_t *self = cb_data;
+    // This must copy the packet out of buf before processing any others.
+    struct pbuf *p = cyw43_alloc_ethernet(self, itf, len, buf);
+    // Keep the packets in order.
+    cyw43_process_deferred_ethernet(self);
+    if (p != NULL) {
+        cyw43_input_ethernet(self, itf, p);
+    }
+}
+
+// This can be called while lwIP is sending a packet, so it must not pass the packet to lwIP.
+void cyw43_cb_defer_ethernet(void *cb_data, int itf, size_t len, const uint8_t *buf) {
+    cyw43_t *self = cb_data;
+    if (self->rx_defer_len == CYW43_RX_DEFER_MAX) {
+        // Queue is full, drop the packet
+        return;
+    }
+    struct pbuf *p = cyw43_alloc_ethernet(self, itf, len, buf);
+    if (p != NULL) {
+        unsigned int i = (self->rx_defer_head + self->rx_defer_len) % CYW43_RX_DEFER_MAX;
+        self->rx_defer[i] = p;
+        self->rx_defer_itf[i] = itf;
+        ++self->rx_defer_len;
     }
 }
 

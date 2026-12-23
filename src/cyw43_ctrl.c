@@ -209,6 +209,10 @@ static void cyw43_poll_func(void) {
     }
     #endif
 
+    #if CYW43_LWIP
+    cyw43_process_deferred_ethernet(self);
+    #endif
+
     if (cyw43_ll_has_work(&self->cyw43_ll)) {
         cyw43_ll_process_packets(&self->cyw43_ll);
     }

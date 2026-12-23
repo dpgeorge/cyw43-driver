@@ -123,6 +123,11 @@ typedef struct _cyw43_t {
     #if CYW43_LWIP
     // lwIP data
     struct netif netif[2];
+    // Queue of packets that were received while waiting to send
+    struct pbuf *rx_defer[CYW43_RX_DEFER_MAX];
+    uint8_t rx_defer_itf[CYW43_RX_DEFER_MAX];
+    uint8_t rx_defer_head;
+    uint8_t rx_defer_len;
     #if LWIP_IPV4 && LWIP_DHCP
     struct dhcp dhcp_client;
     #endif
@@ -684,6 +689,15 @@ void cyw43_cb_tcpip_init(cyw43_t *self, int itf);
  * \param itf the interface used, either CYW43_ITF_STA or CYW43_ITF_AP
  */
 void cyw43_cb_tcpip_deinit(cyw43_t *self, int itf);
+
+/*!
+ * \brief Process packets that were received while waiting to send
+ *
+ * This is called by the driver from its poll function.
+ *
+ * \param self the driver state object. This should always be \c &cyw43_state
+ */
+void cyw43_process_deferred_ethernet(cyw43_t *self);
 
 /*!
  * \brief Notify the IP stack that the link is up
