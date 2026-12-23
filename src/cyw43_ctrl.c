@@ -141,7 +141,7 @@ static int cyw43_ensure_up(cyw43_t *self) {
     cyw43_hal_pin_low(CYW43_PIN_WL_REG_ON);
     cyw43_delay_ms(20);
     cyw43_hal_pin_high(CYW43_PIN_WL_REG_ON);
-    cyw43_delay_ms(50);
+    cyw43_delay_ms(CYW43_WL_REG_ON_STARTUP_MS);
 
     #if !CYW43_USE_SPI
     // Initialise SDIO bus

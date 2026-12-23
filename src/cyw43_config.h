@@ -59,11 +59,31 @@
 #define CYW43_ENABLE_BLUETOOTH_OVER_UART (0)
 #endif
 
+// Chip selection.
+// Set CYW43_CHIP_55500 to 1 to build for a CYW55500-family chip (eg CYW55513 in the
+// Murata Type 2FY).  These chips are SDIO-only and boot through a secure ROM bootloader.
+// The default (0) builds for the CYW4343x/CYW43439 family.
+#ifndef CYW43_CHIP_55500
+#define CYW43_CHIP_55500 (0)
+#endif
+
+#if CYW43_CHIP_55500
+#if CYW43_USE_SPI
+#error "CYW43_CHIP_55500 requires the SDIO bus"
+#endif
+#if CYW43_ENABLE_BLUETOOTH
+#error "CYW43_CHIP_55500 supports Bluetooth only over UART"
+#endif
+#endif
+
 // This include should define:
 // - a cyw43_chipset_firmware_blob[] variable,
 // - a cyw43_chipset_clm_blob[] variable.
+// For CYW43_CHIP_55500 the firmware must be a TRX image (eg a .trxcse file).
 #ifndef CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE
-#if CYW43_ENABLE_BLUETOOTH
+#if CYW43_CHIP_55500
+#define CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE "firmware/w55500A1_sdio_2fy_28_10_591_6_combined.h"
+#elif CYW43_ENABLE_BLUETOOTH
 #define CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE "firmware/wb43439A0_7_95_49_00_combined.h"
 #else
 #define CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE "firmware/w43439A0_7_95_49_00_combined.h"
@@ -72,7 +92,11 @@
 
 // This include should define a wifi_nvram_4343[] variable.
 #ifndef CYW43_WIFI_NVRAM_INCLUDE_FILE
+#if CYW43_CHIP_55500
+#define CYW43_WIFI_NVRAM_INCLUDE_FILE "firmware/wifi_nvram_2fy.h"
+#else
 #define CYW43_WIFI_NVRAM_INCLUDE_FILE "firmware/wifi_nvram_43439.h"
+#endif
 #endif
 
 // This should be defined by the port if needed, to override the default
@@ -94,6 +118,22 @@
 
 #ifndef CYW43_SLEEP_MAX
 #define CYW43_SLEEP_MAX (50)
+#endif
+
+// Time to wait after raising WL_REG_ON before accessing the bus.
+// The CYW55500 datasheet requires at least 78ms before SDIO access.
+#ifndef CYW43_WL_REG_ON_STARTUP_MS
+#if CYW43_CHIP_55500
+#define CYW43_WL_REG_ON_STARTUP_MS (100)
+#else
+#define CYW43_WL_REG_ON_STARTUP_MS (50)
+#endif
+#endif
+
+// Maximum time to wait for the CYW55500 ROM bootloader to validate the firmware.
+// Linux allows 1000ms and had to raise it once already as the firmware grew.
+#ifndef CYW43_BLHS_VALIDATION_TIMEOUT_MS
+#define CYW43_BLHS_VALIDATION_TIMEOUT_MS (2000)
 #endif
 
 // Value cyw43_init gives to cyw43_t::trace_flags. Set it to a combination of

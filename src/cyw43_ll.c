@@ -38,7 +38,21 @@ extern bool enable_spi_packet_dumping;
 
 #define USE_KSO (1)
 
+// Location of the WLAN RAM, as seen on the backplane.
+#if CYW43_CHIP_55500
+#define CYW43_RAM_BASE (0x3a1020)
+#define CYW43_RAM_SIZE (0xe0000 - 0x20 - 0x1000)
+#else
+#define CYW43_RAM_BASE (0)
 #define CYW43_RAM_SIZE (512 * 1024)
+#endif
+
+// Maximum time to wait for the HT clock after the firmware is started.
+#if CYW43_CHIP_55500
+#define CYW43_HT_AVAIL_TIMEOUT_MS (2500)
+#else
+#define CYW43_HT_AVAIL_TIMEOUT_MS (1000)
+#endif
 
 #define ALIGN_UINT(val, align) (((val) + (align) - 1) & ~((align) - 1))
 
@@ -117,7 +131,11 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
 #define I_HMB_FC_CHANGE               (1 << 5)
 
 #define CHIPCOMMON_BASE_ADDRESS  (0x18000000)
+#if CYW43_CHIP_55500
+#define SDIO_BASE_ADDRESS        (0x18003000)
+#else
 #define SDIO_BASE_ADDRESS        (0x18002000)
+#endif
 #define WLAN_ARMCM3_BASE_ADDRESS (0x18003000)
 #define SOCSRAM_BASE_ADDRESS     (0x18004000)
 #define BACKPLANE_ADDR_MASK      (0x7fff)
@@ -220,6 +238,41 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
 #define SDIOD_CCCR_BRCM_CARDCAP_CMD14_SUPPORT ((uint32_t)0x02) // Supports CMD14
 #define SDIOD_CCCR_BRCM_CARDCAP_CMD14_EXT   ((uint32_t)0x04) // CMD14 is allowed in FSM command state
 #define SDIOD_CCCR_BRCM_CARDCAP_CMD_NODEC   ((uint32_t)0x08) // sdiod_aos does not decode any command
+#define SDIOD_CCCR_BRCM_CARDCAP_CHIPID_PRESENT ((uint32_t)0x40) // chip ID is in the SDIO core
+#define SDIOD_CCCR_BRCM_CARDCAP_SECURE_MODE ((uint32_t)0x80) // secure boot through the ROM bootloader
+
+#if CYW43_CHIP_55500
+// Chip ID register in the SDIO core, used when CHIPID_PRESENT is set.
+#define SDIO_CORE_CHIPID         (SDIO_BASE_ADDRESS + 0x330)
+#define CYW43_55500_CHIP_ID      (55500)
+
+// Bootloader handshake (BLHS) registers, accessed as F1 bytes.
+#define SDIO_REG_DAR_H2D_MSG_0   (0x10030)
+#define SDIO_REG_DAR_D2H_MSG_0   (0x10038)
+
+// SDIO_REG_DAR_H2D_MSG_0 bits (host to device)
+#define BLHS_H2D_BL_INIT            (0)
+#define BLHS_H2D_DL_FW_START        (1 << 0)
+#define BLHS_H2D_DL_FW_DONE         (1 << 1)
+#define BLHS_H2D_DL_NVRAM_DONE      (1 << 2)
+#define BLHS_H2D_BL_RESET_ON_ERROR  (1 << 3)
+
+// SDIO_REG_DAR_D2H_MSG_0 bits (device to host)
+#define BLHS_D2H_READY              (1 << 1)
+#define BLHS_D2H_VALDN_RESULT       (1 << 5)
+#define BLHS_D2H_VALDN_DONE         (1 << 6)
+
+#define BLHS_D2H_READY_TIMEOUT_MS   (1000)
+
+// TRX header at the start of the firmware image.
+#define TRX_MAGIC                   (0x30524448) // "HDR0"
+#define TRX_HEADER_LEN              (32)
+#endif
+
+// Marks the cached backplane window as unknown, so the next window set
+// writes all three address registers.  Can never equal a real window value
+// because windows have the low bits (BACKPLANE_ADDR_MASK) clear.
+#define BACKPLANE_WINDOW_INVALID    (0xffffffff)
 
 // SDIOD_SEP_INT_CTL bits
 #define SEP_INTR_CTL_MASK                   ((uint32_t)0x01) // out-of-band interrupt mask
@@ -334,6 +387,14 @@ static void cyw43_set_backplane_window(cyw43_int_t *self, uint32_t addr) {
     if (addr == self->cur_backplane_window) {
         return;
     }
+    if (self->cur_backplane_window == BACKPLANE_WINDOW_INVALID) {
+        // Window is unknown, so write all three address registers.
+        cyw43_write_reg(self, BACKPLANE_FUNCTION, SDIO_BACKPLANE_ADDRESS_HIGH, 1, addr >> 24);
+        cyw43_write_reg(self, BACKPLANE_FUNCTION, SDIO_BACKPLANE_ADDRESS_MID, 1, addr >> 16);
+        cyw43_write_reg(self, BACKPLANE_FUNCTION, SDIO_BACKPLANE_ADDRESS_LOW, 1, addr >> 8);
+        self->cur_backplane_window = addr;
+        return;
+    }
     if ((addr & 0xff000000) != (self->cur_backplane_window & 0xff000000)) {
         cyw43_write_reg(self, BACKPLANE_FUNCTION, SDIO_BACKPLANE_ADDRESS_HIGH, 1, addr >> 24);
     }
@@ -375,6 +436,17 @@ static void cyw43_write_backplane(cyw43_int_t *self, uint32_t addr, size_t size,
     cyw43_set_backplane_window(self, CHIPCOMMON_BASE_ADDRESS);
 }
 
+#if CYW43_CHIP_55500
+static int cyw43_check_valid_chipset_firmware(cyw43_int_t *self, size_t len, const uint8_t *source) {
+    (void)self;
+    // The image is encrypted, so just check the TRX header.
+    if (len >= TRX_HEADER_LEN && cyw43_get_le32(source) == TRX_MAGIC && cyw43_get_le32(source + 4) == len) {
+        return 0;
+    }
+    CYW43_WARN("firmware is not a valid TRX image\n");
+    return CYW43_FAIL_FAST_CHECK(-CYW43_EIO);
+}
+#else
 static int cyw43_check_valid_chipset_firmware(cyw43_int_t *self, size_t len, const uint8_t *source) {
     (void)self;
     // get the last bit of the firmware, the last 800 bytes
@@ -399,6 +471,7 @@ static int cyw43_check_valid_chipset_firmware(cyw43_int_t *self, size_t len, con
     CYW43_WARN("could not find valid firmware\n");
     return CYW43_FAIL_FAST_CHECK(-CYW43_EIO);
 }
+#endif
 
 static int cyw43_download_resource(cyw43_int_t *self, uint32_t addr, size_t len, const uint8_t *source) {
     // The calls to cyw43_write_bytes() (and cyw43_read_bytes()) require data sizes that
@@ -1341,6 +1414,9 @@ int cyw43_ll_ioctl(cyw43_ll_t *self_in, uint32_t cmd, size_t len, uint8_t *buf, 
 /*******************************************************************************/
 // high-level stuff
 
+#if !CYW43_CHIP_55500
+// The CYW55500 bootloader starts the ARM core itself, and the host may not halt or reset it.
+
 #define CORE_WLAN_ARM (1)
 #define CORE_SOCRAM (2)
 
@@ -1393,6 +1469,7 @@ static void device_core_is_up(cyw43_int_t *self, int core_id) {
     // if we get here then the core is up
     CYW43_VDEBUG("core %d IS up\n", core_id);
 }
+#endif
 
 #if USE_KSO
 // KSO mode (keep SDIO on)
@@ -1401,6 +1478,17 @@ static void cyw43_kso_set(cyw43_int_t *self, int value) {
     if (value) {
         write_value = SBSDIO_SLPCSR_KEEP_SDIO_ON;
     }
+    #if CYW43_CHIP_55500
+    if (!value) {
+        // The chip can drop off the bus as soon as KSO is cleared, so write it once
+        // and don't read it back (as Linux brcmfmac does).  The backplane window
+        // registers may not survive sleep, so rewrite them in full after waking.
+        cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_SLEEP_CSR, write_value);
+        self->cur_backplane_window = BACKPLANE_WINDOW_INVALID;
+        return;
+    }
+    #endif
+
     // these can fail and it's still ok
     cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_SLEEP_CSR, write_value);
     cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_SLEEP_CSR, write_value);
@@ -1570,6 +1658,112 @@ static void cyw43_write_iovar_n(cyw43_int_t *self, const char *var, size_t len, 
     cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, varlen + len, iobuf, iface);
 }
 
+#if CYW43_CHIP_55500
+
+// Wait for all of the given bits to be set in the bootloader's D2H register.
+// Returns 0 on success, or -CYW43_ETIMEDOUT with *d2h set to the last value read.
+static int cyw43_blhs_wait_d2h(cyw43_int_t *self, uint32_t bits, uint32_t timeout_ms, int *d2h) {
+    for (uint32_t i = 0;; ++i) {
+        *d2h = cyw43_read_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_D2H_MSG_0);
+        // Treat 0xff as a failed read, so that it cannot look like success.
+        if (*d2h >= 0 && *d2h != 0xff && (*d2h & bits) == bits) {
+            return 0;
+        }
+        if (i >= timeout_ms) {
+            return -CYW43_ETIMEDOUT;
+        }
+        cyw43_delay_ms(1);
+    }
+}
+
+static void cyw43_blhs_set_h2d(cyw43_int_t *self, uint32_t bits) {
+    int h2d = cyw43_read_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_H2D_MSG_0);
+    if (h2d < 0) {
+        h2d = 0;
+    }
+    cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_H2D_MSG_0, h2d | bits);
+}
+
+// Download the firmware and NVRAM through the CYW55500 ROM bootloader handshake.
+// The bootloader checks the firmware signature, then starts the firmware once the
+// NVRAM has been written.
+static int cyw43_download_firmware_secure(cyw43_int_t *self) {
+    int d2h;
+
+    // The chip must be in secure mode with its chip ID in the SDIO core.
+    int cardcap = cyw43_read_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_BRCM_CARDCAP);
+    if (cardcap < 0 || (cardcap & (SDIOD_CCCR_BRCM_CARDCAP_SECURE_MODE | SDIOD_CCCR_BRCM_CARDCAP_CHIPID_PRESENT))
+        != (SDIOD_CCCR_BRCM_CARDCAP_SECURE_MODE | SDIOD_CCCR_BRCM_CARDCAP_CHIPID_PRESENT)) {
+        CYW43_WARN("chip is not in secure mode (cardcap=0x%x)\n", cardcap);
+        return CYW43_FAIL_FAST_CHECK(-CYW43_EIO);
+    }
+
+    // Tell the bootloader the host is here, and wait for it to be ready.
+    // There must be no backplane access before this.
+    cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_H2D_MSG_0, BLHS_H2D_BL_INIT);
+    if (cyw43_blhs_wait_d2h(self, BLHS_D2H_READY, BLHS_D2H_READY_TIMEOUT_MS, &d2h) != 0) {
+        CYW43_WARN("timeout waiting for bootloader ready (d2h=0x%x)\n", d2h);
+        return CYW43_FAIL_FAST_CHECK(-CYW43_ETIMEDOUT);
+    }
+
+    // Check the chip ID.
+    uint32_t chip_id = cyw43_read_backplane(self, SDIO_CORE_CHIPID, 4);
+    CYW43_DEBUG("chip id %u rev %u\n", (unsigned int)(chip_id & 0xffff), (unsigned int)((chip_id >> 16) & 0xf));
+    if ((chip_id & 0xffff) != CYW43_55500_CHIP_ID) {
+        CYW43_WARN("unexpected chip id 0x%08x\n", (unsigned int)chip_id);
+        return CYW43_FAIL_FAST_CHECK(-CYW43_EIO);
+    }
+
+    // Check that the firmware is a TRX image.
+    size_t fw_len = sizeof(cyw43_chipset_firmware_blob);
+    int ret = cyw43_check_valid_chipset_firmware(self, fw_len, cyw43_chipset_firmware_blob);
+    if (ret != 0) {
+        return ret;
+    }
+
+    // Download the firmware.  The TRX header goes just below the start of RAM.
+    cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_H2D_MSG_0, BLHS_H2D_DL_FW_START);
+    ret = cyw43_download_resource(self, CYW43_RAM_BASE - TRX_HEADER_LEN, CYW43_WRITE_BYTES_PAD(fw_len), cyw43_chipset_firmware_blob);
+    if (ret != 0) {
+        goto error;
+    }
+    cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_REG_DAR_H2D_MSG_0, BLHS_H2D_DL_FW_DONE);
+
+    // Wait for the bootloader to validate the firmware.
+    if (cyw43_blhs_wait_d2h(self, BLHS_D2H_VALDN_DONE, CYW43_BLHS_VALIDATION_TIMEOUT_MS, &d2h) != 0) {
+        CYW43_WARN("timeout waiting for firmware validation (d2h=0x%x)\n", d2h);
+        ret = -CYW43_ETIMEDOUT;
+        goto error;
+    }
+    if (!(d2h & BLHS_D2H_VALDN_RESULT)) {
+        CYW43_WARN("firmware validation failed (d2h=0x%x)\n", d2h);
+        ret = -CYW43_EIO;
+        goto error;
+    }
+
+    // Download the NVRAM to the end of RAM, followed by its size word.
+    size_t wifi_nvram_len = CYW43_WRITE_BYTES_PAD(sizeof(wifi_nvram_4343));
+    uint32_t nvram_end = CYW43_RAM_BASE + CYW43_RAM_SIZE - 4;
+    ret = cyw43_download_resource(self, nvram_end - wifi_nvram_len, wifi_nvram_len, wifi_nvram_4343);
+    if (ret != 0) {
+        goto error;
+    }
+    uint32_t sz = ((~(wifi_nvram_len / 4) & 0xffff) << 16) | (wifi_nvram_len / 4);
+    cyw43_write_backplane(self, nvram_end, 4, sz);
+
+    // Tell the bootloader to start the firmware.
+    cyw43_blhs_set_h2d(self, BLHS_H2D_DL_NVRAM_DONE);
+
+    return 0;
+
+error:
+    // Ask the bootloader to reset so it is ready for another attempt.
+    cyw43_blhs_set_h2d(self, BLHS_H2D_BL_RESET_ON_ERROR);
+    return CYW43_FAIL_FAST_CHECK(ret);
+}
+
+#endif // CYW43_CHIP_55500
+
 int cyw43_ll_bus_init(cyw43_ll_t *self_in, const uint8_t *mac) {
     cyw43_int_t *self = (void *)self_in;
     int ret;
@@ -1647,6 +1841,11 @@ int cyw43_ll_bus_init(cyw43_ll_t *self_in, const uint8_t *mac) {
     }
 
     #else
+
+    #if CYW43_CHIP_55500
+    // The chip was just power cycled, so don't trust the cached backplane window.
+    self->cur_backplane_window = BACKPLANE_WINDOW_INVALID;
+    #endif
 
     // enumerate SDIO bus
     cyw43_sdio_transfer(0, 0, NULL); // ignore any errors
@@ -1783,6 +1982,15 @@ alp_set:
 
     // START OF DOWNLOAD_FIRMWARE
 
+    #if CYW43_CHIP_55500
+
+    ret = cyw43_download_firmware_secure(self);
+    if (ret != 0) {
+        goto fail;
+    }
+
+    #else
+
     disable_device_core(self, CORE_WLAN_ARM, false);
     disable_device_core(self, CORE_SOCRAM, false);
     reset_device_core(self, CORE_SOCRAM, false);
@@ -1813,8 +2021,10 @@ alp_set:
     reset_device_core(self, CORE_WLAN_ARM, false);
     device_core_is_up(self, CORE_WLAN_ARM);
 
+    #endif
+
     // wait until HT clock is available; takes about 29ms
-    for (int i = 0; i < 1000; ++i) {
+    for (int i = 0; i < CYW43_HT_AVAIL_TIMEOUT_MS; ++i) {
         uint32_t reg = cyw43_read_reg_u8(self, BACKPLANE_FUNCTION, SDIO_CHIP_CLOCK_CSR);
         if (reg & SBSDIO_HT_AVAIL) {
             goto ht_ready;
@@ -1873,10 +2083,19 @@ f2_ready:
     #if USE_KSO
     {
         uint8_t reg8 = cyw43_read_reg_u8(self, BACKPLANE_FUNCTION, SDIO_WAKEUP_CTRL);
+        #if CYW43_CHIP_55500
+        // On wake, request the ALP clock (HT is then requested through the clock CSR).
+        reg8 |= SBSDIO_WCTRL_WAKE_TILL_ALP_AVAIL;
+        #else
         reg8 |= SBSDIO_WCTRL_WAKE_TILL_HT_AVAIL;
+        #endif
         cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_WAKEUP_CTRL, reg8);
         cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_BRCM_CARDCAP, SDIOD_CCCR_BRCM_CARDCAP_CMD_NODEC);
+        #if CYW43_CHIP_55500
+        cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_CHIP_CLOCK_CSR, SBSDIO_HT_AVAIL_REQ);
+        #else
         cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_CHIP_CLOCK_CSR, SBSDIO_FORCE_HT);
+        #endif
         reg8 = cyw43_read_reg_u8(self, BACKPLANE_FUNCTION, SDIO_SLEEP_CSR);
         if (!(reg8 & SBSDIO_SLPCSR_KEEP_SDIO_ON)) {
             reg8 |= SBSDIO_SLPCSR_KEEP_SDIO_ON;
