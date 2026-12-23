@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Generate C headers for WiFi firmware, CLM and NVRAM resources.
+"""Generate C headers for WiFi firmware, CLM and NVRAM, and Bluetooth patch resources.
 
 Combined firmware + CLM header (defines cyw43_chipset_firmware_blob and
 cyw43_chipset_clm_blob):
@@ -19,6 +19,12 @@ NVRAM header (defines wifi_nvram_4343[]) from a text NVRAM file:
 
     gen_firmware_header.py nvram --nvram cyfmac55500-sdio.2FY.txt \\
         -o firmware/wifi_nvram_2fy.h
+
+Bluetooth patch header (defines btfw_data and btfw_len) from a .hcd file:
+
+    gen_firmware_header.py bt --name cyw43_btfw_2fy_fcc \\
+        --hcd CYW55500A1_001.002.032.0040.0033.FCC.2FY.2GY.hcd \\
+        -o firmware/cyw43_btfw_2fy_fcc.h
 
 Comments (whole-line and inline, starting with '#') and blank lines are
 removed from the NVRAM file, and the result is padded with NUL bytes to a
@@ -130,6 +136,43 @@ def cmd_nvram(args):
     return "\n".join(out)
 
 
+def check_hcd(path, data):
+    # A .hcd file is a sequence of vendor HCI commands: 2-byte opcode, 1-byte length,
+    # then the parameters.  The last one must be Launch_RAM (0xfc4e).
+    i = 0
+    count = 0
+    opcode = None
+    while i < len(data):
+        if i + 3 > len(data):
+            sys.exit("%s: truncated record at offset %u" % (path, i))
+        opcode = data[i] | data[i + 1] << 8
+        if opcode >> 8 != 0xFC:
+            sys.exit("%s: unexpected opcode 0x%04x at offset %u" % (path, opcode, i))
+        i += 3 + data[i + 2]
+        count += 1
+    if i != len(data) or opcode != 0xFC4E:
+        sys.exit("%s: does not end with a complete Launch_RAM record" % path)
+    return count
+
+
+def cmd_bt(args):
+    with open(args.hcd, "rb") as f:
+        hcd = f.read()
+    count = check_hcd(args.hcd, hcd)
+    lines = header_comments(args) + [
+        source_comment(args.hcd, hcd),
+        "// %u HCI command records, sent as-is by cyw43_bluetooth_download_firmware()." % count,
+        "static const unsigned char %s[%u] CYW43_RESOURCE_ATTRIBUTE = {" % (args.name, len(hcd)),
+    ]
+    lines.extend(c_bytes(hcd, "  "))
+    lines.append("};")
+    lines.append("")
+    lines.append("static const uint8_t *const btfw_data = &%s[0];" % args.name)
+    lines.append("static const size_t btfw_len = sizeof(%s);" % args.name)
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -144,13 +187,18 @@ def main():
     p.add_argument("--nvram", required=True)
     p.add_argument("-o", "--output", required=True)
 
+    p = sub.add_parser("bt", help="Bluetooth patch (.hcd) header")
+    p.add_argument("--name", required=True, help="name for the C array")
+    p.add_argument("--hcd", required=True)
+    p.add_argument("-o", "--output", required=True)
+
     for p in sub.choices.values():
         p.add_argument(
             "--note", action="append", default=[], help="comment line to add at the top"
         )
 
     args = parser.parse_args()
-    text = cmd_combined(args) if args.cmd == "combined" else cmd_nvram(args)
+    text = {"combined": cmd_combined, "nvram": cmd_nvram, "bt": cmd_bt}[args.cmd](args)
     with open(args.output, "w") as f:
         f.write(text)
 
