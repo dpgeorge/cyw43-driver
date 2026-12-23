@@ -120,6 +120,11 @@
 #define CYW43_SLEEP_MAX (50)
 #endif
 
+// Time to hold WL_REG_ON low to reset the chip before powering it on.
+#ifndef CYW43_WL_REG_ON_OFF_MS
+#define CYW43_WL_REG_ON_OFF_MS (20)
+#endif
+
 // Time to wait after raising WL_REG_ON before accessing the bus.
 // The CYW55500 datasheet requires at least 78ms before SDIO access.
 #ifndef CYW43_WL_REG_ON_STARTUP_MS
