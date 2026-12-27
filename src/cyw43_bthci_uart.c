@@ -35,7 +35,7 @@
 #define CYW43_BT_UART_AUTOBAUD (CYW43_CHIP_55500)
 #endif
 
-// Time to hold BT_REG_ON low before powering on the controller.
+// Minimum time that BT_REG_ON must be low before powering on the controller.
 #ifndef CYW43_BT_REG_ON_OFF_MS
 #if CYW43_CHIP_55500
 // Lets the BT buck regulator discharge (value from Zephyr's Infineon driver).
@@ -62,6 +62,10 @@
 #define CYW43_BT_SLEEP_TIMEOUT_MS (500)
 static uint32_t cyw43_bluetooth_sleep_ticks;
 #endif
+
+// Whether this driver has set BT_REG_ON low, and the time that it did.
+static bool cyw43_bluetooth_reg_on_is_low;
+static uint32_t cyw43_bluetooth_reg_on_low_ticks;
 
 #define CYW43_BT_WAIT_CTS_LOW_TIMEOUT_US (200000)
 
@@ -101,6 +105,22 @@ static inline void cyw43_bluetooth_put_le32(uint8_t *buf, uint32_t val) {
 }
 
 #endif
+
+static void cyw43_bluetooth_reg_on_low(void) {
+    cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+    cyw43_bluetooth_reg_on_low_ticks = cyw43_hal_ticks_ms();
+    cyw43_bluetooth_reg_on_is_low = true;
+}
+
+// Set BT_REG_ON high, first waiting for it to have been low for long enough.
+static void cyw43_bluetooth_reg_on_high(void) {
+    uint32_t low_ms = cyw43_hal_ticks_ms() - cyw43_bluetooth_reg_on_low_ticks;
+    if (low_ms < CYW43_BT_REG_ON_OFF_MS) {
+        cyw43_delay_ms(CYW43_BT_REG_ON_OFF_MS - low_ms);
+    }
+    cyw43_hal_pin_high(CYW43_PIN_BT_REG_ON);
+    cyw43_bluetooth_reg_on_is_low = false;
+}
 
 static void cyw43_bluetooth_wait_cts_low(uint32_t timeout_us) {
     uint32_t start_us = cyw43_hal_ticks_us();
@@ -262,7 +282,9 @@ static int cyw43_bluetooth_download_firmware(const uint8_t *firmware, size_t fir
 int cyw43_bluetooth_controller_init(void) {
     // Configure the BT control pins.
     cyw43_hal_pin_config(CYW43_PIN_BT_REG_ON, CYW43_HAL_PIN_MODE_OUTPUT, CYW43_HAL_PIN_PULL_NONE, 0);
-    cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+    if (!cyw43_bluetooth_reg_on_is_low) {
+        cyw43_bluetooth_reg_on_low();
+    }
     #ifdef CYW43_PIN_BT_HOST_WAKE
     cyw43_hal_pin_config(CYW43_PIN_BT_HOST_WAKE, CYW43_HAL_PIN_MODE_INPUT, CYW43_HAL_PIN_PULL_NONE, 0);
     #endif
@@ -278,22 +300,20 @@ int cyw43_bluetooth_controller_init(void) {
     #endif
 
     // Turn on the BT controller.
-    cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
     #if CYW43_BT_UART_AUTOBAUD && defined(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE)
     // The controller will match whatever rate the first HCI_Reset is sent at.
     cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_DOWNLOAD_FIRMWARE);
     #else
     cyw43_hal_uart_set_baudrate(CYW43_BT_UART_BAUDRATE_STARTUP);
     #endif
-    cyw43_delay_ms(CYW43_BT_REG_ON_OFF_MS);
-    cyw43_hal_pin_high(CYW43_PIN_BT_REG_ON);
+    cyw43_bluetooth_reg_on_high();
     cyw43_bluetooth_wait_cts_low(CYW43_BT_POWER_ON_CTS_TIMEOUT_US);
 
     // Reset.
     if (cyw43_bluetooth_hci_reset(CYW43_BT_HCI_RESET_ATTEMPTS) != 0) {
         #if CYW43_BT_UART_AUTOBAUD
         // Nothing else can work if the controller didn't lock on to the baud rate.
-        cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+        cyw43_bluetooth_reg_on_low();
         return -CYW43_EIO;
         #endif
     }
@@ -308,7 +328,7 @@ int cyw43_bluetooth_controller_init(void) {
     int ret = cyw43_bluetooth_download_firmware(btfw_data, btfw_len);
     #if CYW43_BT_UART_AUTOBAUD
     if (ret != 0) {
-        cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+        cyw43_bluetooth_reg_on_low();
         return ret;
     }
     #else
@@ -359,7 +379,7 @@ int cyw43_bluetooth_controller_init(void) {
 }
 
 int cyw43_bluetooth_controller_deinit(void) {
-    cyw43_hal_pin_low(CYW43_PIN_BT_REG_ON);
+    cyw43_bluetooth_reg_on_low();
     return 0;
 }
 

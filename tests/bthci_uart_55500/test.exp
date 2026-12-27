@@ -1,6 +1,5 @@
 cyw43_hal_pin_config(0, 1, 0, 0)
 cyw43_hal_pin_low(0)
-cyw43_hal_pin_low(0)
 cyw43_hal_uart_set_baudrate(921600)
 cyw43_hal_pin_high(0)
 cyw43_hal_pin_read(1)
