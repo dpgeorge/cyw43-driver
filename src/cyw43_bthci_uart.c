@@ -330,6 +330,7 @@ int cyw43_bluetooth_controller_init(void) {
     // Reset.
     cyw43_bluetooth_hci_cmd(0x03, 0x0003, 0, NULL);
 
+    #if !CYW43_USE_OTP_BDADDR
     // Set BD_ADDR (sent as little endian).
     uint8_t bdaddr[6];
     uint8_t bdaddr_le[6];
@@ -341,6 +342,7 @@ int cyw43_bluetooth_controller_init(void) {
     bdaddr_le[4] = bdaddr[1];
     bdaddr_le[5] = bdaddr[0];
     cyw43_bluetooth_hci_cmd(0x3f, 0x0001, sizeof(bdaddr_le), bdaddr_le);
+    #endif
 
     // Configure sleep mode.
     cyw43_bluetooth_hci_cmd(0x3f, 0x27, 12, (const uint8_t *)"\x01\x02\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00");

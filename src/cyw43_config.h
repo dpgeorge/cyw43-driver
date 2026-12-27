@@ -175,8 +175,15 @@
 #define CYW43_NETUTILS (0)
 #endif
 
+// Use the WLAN MAC address that's stored in the chip, instead of getting one from cyw43_hal_get_mac.
 #ifndef CYW43_USE_OTP_MAC
 #define CYW43_USE_OTP_MAC (0)
+#endif
+
+// Use the Bluetooth address that's stored in the chip, instead of getting one from cyw43_hal_get_mac.
+// Only for Bluetooth over UART.  Only enable this if the chip is known to have an address assigned.
+#ifndef CYW43_USE_OTP_BDADDR
+#define CYW43_USE_OTP_BDADDR (0)
 #endif
 
 #ifndef CYW43_GPIO
