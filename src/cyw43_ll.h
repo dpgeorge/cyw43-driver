@@ -69,6 +69,9 @@
 #define CYW43_EV_ASSOC_REQ_IE           (87)
 #define CYW43_EV_ASSOC_RESP_IE          (88)
 
+// Event reason values, for CYW43_EV_LINK
+#define CYW43_REASON_LINK_BCN_LOSS      (1)
+
 // Event status values
 #define CYW43_STATUS_SUCCESS            (0)
 #define CYW43_STATUS_FAIL               (1)

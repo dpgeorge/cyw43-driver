@@ -406,7 +406,8 @@ void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev) 
             self->ap_link_event = true;
         }
         if (ev->status == 0) {
-            if (ev->flags & 1) {
+            // The CYW55500 leaves the link-up flag set when it loses the AP's beacons.
+            if ((ev->flags & 1) && ev->reason != CYW43_REASON_LINK_BCN_LOSS) {
                 // Link is up
                 if (ev->interface == CYW43_ITF_STA) {
                     self->wifi_join_state |= WIFI_JOIN_STATE_LINK;
