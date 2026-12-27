@@ -119,6 +119,7 @@ typedef struct _cyw43_t {
     uint8_t ap_key_len;
     uint8_t ap_ssid[32];
     uint8_t ap_key[64];
+    volatile bool ap_link_event;
 
     #if CYW43_LWIP
     // lwIP data

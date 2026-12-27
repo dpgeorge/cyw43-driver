@@ -42,6 +42,9 @@
 #define CYW43_STA_IS_ACTIVE(self) (((self)->itf_state >> CYW43_ITF_STA) & 1)
 #define CYW43_AP_IS_ACTIVE(self) (((self)->itf_state >> CYW43_ITF_AP) & 1)
 
+// Maximum time to wait for the AP to start or stop.
+#define CYW43_AP_LINK_TIMEOUT_US (1000000)
+
 cyw43_t cyw43_state;
 void (*cyw43_poll)(void);
 uint32_t cyw43_sleep;
@@ -82,6 +85,7 @@ void cyw43_init(cyw43_t *self) {
     self->ap_channel = 3;
     self->ap_ssid_len = 0;
     self->ap_key_len = 0;
+    self->ap_link_event = false;
 
     cyw43_poll = NULL;
     self->initted = true;
@@ -398,6 +402,9 @@ void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev) 
             cyw43_schedule_internal_poll_dispatch(cyw43_poll_func);
         }
     } else if (ev->event_type == CYW43_EV_LINK) {
+        if (ev->interface == CYW43_ITF_AP) {
+            self->ap_link_event = true;
+        }
         if (ev->status == 0) {
             if (ev->flags & 1) {
                 // Link is up
@@ -769,7 +776,20 @@ static void cyw43_wifi_ap_set_up(cyw43_t *self, bool up) {
         return;
     }
 
-    cyw43_ll_wifi_ap_set_up(&self->cyw43_ll, up);
+    self->ap_link_event = false;
+    ret = cyw43_ll_wifi_ap_set_up(&self->cyw43_ll, up);
+    if (ret > 0 && !(up && self->ap_ssid_len == 0)) {
+        // Wait for the AP to finish starting or stopping.  If the AP is stopped before it has finished
+        // starting then the WLAN firmware can no longer stop it.  (There's no event for an AP without an SSID.)
+        uint32_t start = cyw43_hal_ticks_us();
+        while (!self->ap_link_event && cyw43_hal_ticks_us() - start < CYW43_AP_LINK_TIMEOUT_US) {
+            cyw43_delay_ms(1);
+            cyw43_ll_process_packets(&self->cyw43_ll);
+        }
+        if (!self->ap_link_event) {
+            CYW43_WARN("timeout waiting for AP to go %s\n", up ? "up" : "down");
+        }
+    }
     CYW43_THREAD_EXIT;
 }
 

@@ -2727,12 +2727,30 @@ int cyw43_ll_wifi_ap_init(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *s
     return 0;
 }
 
+// Returns 1 if the caller must wait for CYW43_EV_LINK on the AP interface before it configures the AP
+// or changes its state again, otherwise 0.
 int cyw43_ll_wifi_ap_set_up(cyw43_ll_t *self_in, bool up) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
 
+    int ret = 0;
+
+    #if CYW43_CHIP_55500
+    // There's only an event if the state changes, so get the existing state.  This fails if the AP
+    // has never been configured, in which case it's down.
+    uint8_t *buf = &self->spid_buf[SDPCM_HEADER_LEN + 16];
+    memcpy(buf, "bss\x00", 4);
+    cyw43_put_le32(buf + 4, WWD_AP_INTERFACE);
+    ret = cyw43_do_ioctl(self, SDPCM_GET, WLC_GET_VAR, 8, buf, WWD_STA_INTERFACE);
+    if (ret != 0) {
+        return ret;
+    }
+    bool is_up = self->ioctl_status == 0 && cyw43_get_le32(buf) != 0;
+    ret = is_up != up;
+    #endif
+
     cyw43_write_iovar_u32_u32(self, "bss", WWD_AP_INTERFACE, up, WWD_STA_INTERFACE);
 
-    return 0;
+    return ret;
 }
 
 int cyw43_ll_wifi_ap_get_stas(cyw43_ll_t *self_in, int *num_stas, uint8_t *macs) {
