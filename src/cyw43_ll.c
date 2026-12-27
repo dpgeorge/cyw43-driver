@@ -2665,7 +2665,15 @@ int cyw43_ll_wifi_ap_init(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *s
     cyw43_set_ioctl_u32(self, WLC_SET_CHANNEL, channel, WWD_STA_INTERFACE);
 
     // set security type
-    cyw43_write_iovar_u32_u32(self, "bsscfg:wsec", WWD_AP_INTERFACE, auth, WWD_STA_INTERFACE);
+    uint32_t wsec = auth;
+    #if CYW43_CHIP_55500
+    // This chip doesn't support TKIP when it's an AP (stations can join but then get decryption
+    // errors) so use AES instead.
+    if (wsec & CYW43_AUTH_FLAG_TKIP_ENABLED) {
+        wsec = (wsec & ~CYW43_AUTH_FLAG_TKIP_ENABLED) | CYW43_AUTH_FLAG_AES_ENABLED;
+    }
+    #endif
+    cyw43_write_iovar_u32_u32(self, "bsscfg:wsec", WWD_AP_INTERFACE, wsec, WWD_STA_INTERFACE);
 
     // set management frame protection
     uint32_t auth_mfp = MFP_NONE;
