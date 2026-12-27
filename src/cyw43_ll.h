@@ -46,6 +46,10 @@
 #define CYW43_IOCTL_GET_VAR             (0x20c)
 #define CYW43_IOCTL_SET_VAR             (0x20f)
 
+// Convert the (negative) status that the WLAN chip gives to a failed ioctl to an error code.
+// The offset keeps these codes separate from the driver's own -CYW43_Exxx error codes.
+#define CYW43_IOCTL_STATUS_TO_ERROR(status) ((int)(status) - 2000)
+
 // Async events, event_type field
 #define CYW43_EV_SET_SSID               (0)
 #define CYW43_EV_JOIN                   (1)
@@ -192,11 +196,11 @@
 #if CYW43_USE_SPI
 #define CYW43_BUS_MAX_BLOCK_SIZE 64
 #define CYW43_BACKPLANE_READ_PAD_LEN_BYTES 16
-#define CYW43_LL_STATE_SIZE_WORDS (526 + 1 + ((CYW43_BACKPLANE_READ_PAD_LEN_BYTES / 4) + 1))
+#define CYW43_LL_STATE_SIZE_WORDS (527 + 1 + ((CYW43_BACKPLANE_READ_PAD_LEN_BYTES / 4) + 1))
 #else // SDIO
 #define CYW43_BUS_MAX_BLOCK_SIZE 16384
 #define CYW43_BACKPLANE_READ_PAD_LEN_BYTES 0
-#define CYW43_LL_STATE_SIZE_WORDS (526 + 1)
+#define CYW43_LL_STATE_SIZE_WORDS (527 + 1)
 #endif
 
 /*!

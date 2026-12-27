@@ -1116,10 +1116,6 @@ static int sdpcm_process_rx_packet(cyw43_int_t *self, uint8_t *buf, size_t *out_
             }
             const struct ioctl_header_t *ioctl_header = (const void *)&buf[header->header_length];
 
-            // TODO need to handle errors and pass them up
-            // if (ioctl_header->status != 0 || (ioctl_header->flags & 0xffff) != 0)
-            // printf("CTRL HDR %lx %lx %lx %d\n", ioctl_header->cmd, ioctl_header->len, ioctl_header->flags, 2000 - ioctl_header->status);
-
             uint16_t id = (ioctl_header->flags & CDCF_IOC_ID_MASK) >> CDCF_IOC_ID_SHIFT;
             if (id != self->wwd_sdpcm_requested_ioctl_id) {
                 // id doesn't match the last one sent, just ignore it
@@ -1128,6 +1124,7 @@ static int sdpcm_process_rx_packet(cyw43_int_t *self, uint8_t *buf, size_t *out_
             }
             // TODO extract and check/use the interface number from ioctl_header->flags
             // at this point the packet matches the last request sent and can be processed
+            self->ioctl_status = (int32_t)ioctl_header->status;
             #pragma GCC diagnostic push
             #pragma GCC diagnostic ignored "-Wcast-qual"
             uint8_t *payload = (uint8_t *)ioctl_header + IOCTL_HEADER_LEN;
@@ -1441,7 +1438,12 @@ static int cyw43_do_ioctl(cyw43_int_t *self, uint32_t kind, uint32_t cmd, size_t
 
 int cyw43_ll_ioctl(cyw43_ll_t *self_in, uint32_t cmd, size_t len, uint8_t *buf, uint32_t iface) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
-    return cyw43_do_ioctl(self, cmd & 1 ? SDPCM_SET : SDPCM_GET, cmd >> 1, len, buf, iface);
+    int ret = cyw43_do_ioctl(self, cmd & 1 ? SDPCM_SET : SDPCM_GET, cmd >> 1, len, buf, iface);
+    if (ret == 0 && self->ioctl_status != 0) {
+        // The WLAN chip rejected the ioctl.
+        ret = CYW43_IOCTL_STATUS_TO_ERROR(self->ioctl_status);
+    }
+    return ret;
 }
 
 /*******************************************************************************/

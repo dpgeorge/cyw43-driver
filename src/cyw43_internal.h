@@ -23,6 +23,7 @@ typedef struct _cyw43_int_t {
 
     uint32_t startup_t0;
     uint32_t cur_backplane_window;
+    int32_t ioctl_status; // status that the WLAN chip gave to the last ioctl
     uint8_t wwd_sdpcm_packet_transmit_sequence_number;
     uint8_t wwd_sdpcm_last_bus_data_credit;
     uint8_t wlan_flow_control;

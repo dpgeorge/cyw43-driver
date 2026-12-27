@@ -177,7 +177,8 @@ void cyw43_deinit(cyw43_t *self);
  * \param len the amount of data to send with the command
  * \param buf a buffer containing the data to send
  * \param iface the interface to use, either CYW43_ITF_STA or CYW43_ITF_AP
- * \return 0 on success
+ * \return 0 on success, a -CYW43_Exxx error code if the command couldn't be sent or had no response, or
+ *     the value of \ref CYW43_IOCTL_STATUS_TO_ERROR (-2001 or less) if the cyw43 rejected the command
  */
 int cyw43_ioctl(cyw43_t *self, uint32_t cmd, size_t len, uint8_t *buf, uint32_t iface);
 
