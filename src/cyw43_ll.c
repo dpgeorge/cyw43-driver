@@ -200,6 +200,7 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
 #define WLC_SET_BAND (142)
 #define WLC_GET_ASSOCLIST (159)
 #define WLC_SET_WPA_AUTH (165)
+#define WLC_SCB_DEAUTHENTICATE_FOR_REASON (201)
 #define WLC_SET_VAR (263)
 #define WLC_GET_VAR (262)
 #define WLC_SET_WSEC_PMK (268)
@@ -2754,6 +2755,28 @@ int cyw43_ll_wifi_ap_set_up(cyw43_ll_t *self_in, bool up) {
     }
     bool is_up = self->ioctl_status == 0 && cyw43_get_le32(buf) != 0;
     ret = is_up != up;
+
+    if (is_up && !up) {
+        // Get the number of associated stations (there's only room in the buffer for one address).
+        cyw43_put_le32(buf, 1);
+        memset(buf + 4, 0, 6);
+        ret = cyw43_do_ioctl(self, SDPCM_GET, WLC_GET_ASSOCLIST, 4 + 6, buf, WWD_AP_INTERFACE);
+        if (ret != 0) {
+            return ret;
+        }
+        if (self->ioctl_status != 0 || cyw43_get_le32(buf) != 0) {
+            // Tell all stations that the AP is going away, otherwise they only find out when they stop
+            // receiving beacons, which can take over 10 seconds.  Use reason 2 (previous authentication
+            // no longer valid) because this driver, as a station, doesn't disconnect for other reasons.
+            cyw43_put_le32(buf, 2);
+            memset(buf + 4, 0xff, 6);
+            memset(buf + 10, 0, 2);
+            cyw43_do_ioctl(self, SDPCM_SET, WLC_SCB_DEAUTHENTICATE_FOR_REASON, 12, buf, WWD_AP_INTERFACE);
+            // Stations in power-save mode only get this after the next DTIM beacon.
+            cyw43_delay_ms(150);
+        }
+        ret = 1;
+    }
     #endif
 
     cyw43_write_iovar_u32_u32(self, "bss", WWD_AP_INTERFACE, up, WWD_STA_INTERFACE);
