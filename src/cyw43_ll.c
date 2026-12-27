@@ -2189,11 +2189,15 @@ f2_ready:
     #if CYW43_USE_OTP_MAC
     uint8_t mac_buf[6];
     if (!mac) {
+        // Placeholder addresses used in nvram: one for the CYW43439, and a prefix for Murata modules.
         const uint8_t default_mac[] = { 0x00, 0xA0, 0x50, 0xb5, 0x59, 0x5e };
+        const uint8_t default_mac_prefix[] = { 0x00, 0x90, 0x4c };
 
         // Check the if the mac is set in otp. The default mac from nvram will be used if not
         int err = cyw43_ll_wifi_get_mac(self_in, mac_buf);
-        if (err != 0 || memcmp(mac_buf, default_mac, sizeof(mac_buf)) == 0) {
+        if (err != 0
+            || memcmp(mac_buf, default_mac, sizeof(default_mac)) == 0
+            || memcmp(mac_buf, default_mac_prefix, sizeof(default_mac_prefix)) == 0) {
             // mac not set in otp, so make one up
             cyw43_hal_generate_laa_mac(WWD_STA_INTERFACE, mac_buf);
             mac = mac_buf;
