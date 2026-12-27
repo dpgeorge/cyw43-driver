@@ -166,6 +166,12 @@ static int cyw43_bluetooth_hci_cmd_raw(uint8_t *cmd_buf, size_t param_len, const
     // Read in the response header from the BT controller.
     for (size_t i = 0; i < HCI_RESP_HEADER_LEN; ++i) {
         int c = cyw43_hal_uart_readchar_blocking();
+        #if CYW43_BT_UART_AUTOBAUD
+        if (i == 0 && c == 0xff) {
+            // At 1.5Mbaud and above, a spurious character comes before the first response.
+            c = cyw43_hal_uart_readchar_blocking();
+        }
+        #endif
         if (c < 0) {
             return -CYW43_ETIMEDOUT;
         }
