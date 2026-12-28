@@ -287,6 +287,7 @@ void cyw43_ll_deinit(cyw43_ll_t *self);
 int cyw43_ll_bus_init(cyw43_ll_t *self, const uint8_t *mac);
 void cyw43_ll_bus_sleep(cyw43_ll_t *self, bool can_sleep);
 void cyw43_ll_process_packets(cyw43_ll_t *self);
+bool cyw43_ll_process_packets_max(cyw43_ll_t *self, size_t max_data_frames);
 int cyw43_ll_ioctl(cyw43_ll_t *self, uint32_t cmd, size_t len, uint8_t *buf, uint32_t iface);
 #if CYW43_ETH_SUPPORT_PBUF
 int cyw43_ll_send_ethernet(cyw43_ll_t *self, int itf, size_t len, const void *buf, bool is_pbuf);

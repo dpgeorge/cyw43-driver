@@ -86,6 +86,7 @@ void cyw43_init(cyw43_t *self) {
     self->ap_ssid_len = 0;
     self->ap_key_len = 0;
     self->ap_link_event = false;
+    self->rx_deferred = false;
 
     cyw43_poll = NULL;
     self->initted = true;
@@ -217,9 +218,11 @@ static void cyw43_poll_func(void) {
     cyw43_process_deferred_ethernet(self);
     #endif
 
+    bool rx_deferred = false;
     if (cyw43_ll_has_work(&self->cyw43_ll)) {
-        cyw43_ll_process_packets(&self->cyw43_ll);
+        rx_deferred = cyw43_ll_process_packets_max(&self->cyw43_ll, CYW43_RX_BUDGET);
     }
+    self->rx_deferred = rx_deferred;
 
     if (self->pend_disassoc) {
         // Host-initiated disassociation: clear state and send DISASSOC.
@@ -247,7 +250,11 @@ static void cyw43_poll_func(void) {
     }
 
     #if USE_SDIOIT
-    cyw43_sdio_set_irq(true);
+    // If frames were left in the chip, keep the interrupt disabled: the port calls cyw43_poll
+    // again when it's time to read them.
+    if (!rx_deferred) {
+        cyw43_sdio_set_irq(true);
+    }
     #endif
 
     #ifdef CYW43_POST_POLL_HOOK

@@ -45,6 +45,15 @@
 #endif
 #endif
 
+// Maximum number of data frames that cyw43_poll reads from the WLAN chip in one go, or 0 for no
+// limit.  When it reaches the limit it leaves the rest in the chip, sets cyw43_t::rx_deferred,
+// and leaves the WLAN interrupt disabled; the port must then call cyw43_poll again later.  This
+// stops a flood of received frames from taking all the CPU time: without it, the application
+// can't consume them, and they get dropped after the work of reading them has been done.
+#ifndef CYW43_RX_BUDGET
+#define CYW43_RX_BUDGET (0)
+#endif
+
 // The following pins can be defined, depending on the configuration:
 // - CYW43_PIN_RFSW_VDD         - RF-switch power (active high)
 // - CYW43_PIN_RFSW_SELECT      - RF-switch select

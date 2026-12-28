@@ -1385,21 +1385,29 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
 
 #endif
 
-void cyw43_ll_process_packets(cyw43_ll_t *self_in) {
+// Reads and processes frames from the chip until there are none left, or until max_data_frames
+// data frames have been passed to the network stack if max_data_frames isn't 0.  Other frames
+// (events, flow control) don't count, as they're rare or cheap.  Returns true if it stopped
+// because of max_data_frames, in which case there may be more frames waiting.
+bool cyw43_ll_process_packets_max(cyw43_ll_t *self_in, size_t max_data_frames) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
+    size_t data_frames = 0;
     for (;;) {
         size_t len;
         uint8_t *buf;
         int ret = cyw43_ll_sdpcm_poll_device(self, &len, &buf);
         if (ret == -1) {
             // no packet
-            break;
+            return false;
         } else if (ret == -4) {
             // flow control
         } else if (ret == ASYNCEVENT_HEADER) {
             cyw43_cb_process_async_event(self, cyw43_ll_parse_async_event(len, buf));
         } else if (ret == DATA_HEADER) {
             cyw43_cb_process_ethernet(self->cb_data, len >> 31, len & 0x7fffffff, buf);
+            if (++data_frames == max_data_frames) {
+                return true;
+            }
         } else if (CYW43_USE_SPI && ret == CYW43_ERROR_WRONG_PAYLOAD_TYPE) {
             // Ignore this error when using the SPI interface.  It can occur when there
             // is a lot of traffic over the SPI (eg sending UDP packets continuously)
@@ -1409,6 +1417,10 @@ void cyw43_ll_process_packets(cyw43_ll_t *self_in) {
             CYW43_DEBUG("got unexpected packet %d\n", ret);
         }
     }
+}
+
+void cyw43_ll_process_packets(cyw43_ll_t *self_in) {
+    cyw43_ll_process_packets_max(self_in, 0);
 }
 
 // will read the ioctl from buf

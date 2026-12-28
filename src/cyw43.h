@@ -120,6 +120,8 @@ typedef struct _cyw43_t {
     uint8_t ap_ssid[32];
     uint8_t ap_key[64];
     volatile bool ap_link_event;
+    // Set by cyw43_poll when it stopped reading frames at CYW43_RX_BUDGET.
+    volatile bool rx_deferred;
 
     #if CYW43_LWIP
     // lwIP data
