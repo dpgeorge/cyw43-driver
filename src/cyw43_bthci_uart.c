@@ -45,14 +45,11 @@
 #endif
 #endif
 
-// Time to wait after Launch_RAM before waiting for the patch firmware to raise CTS.
+// Time to wait after Launch_RAM, for the patch firmware to raise CTS, before waiting for it to
+// lower CTS when it's ready.  The CYW55500 raises CTS within 0.1ms and lowers it about 183ms
+// after Launch_RAM.
 #ifndef CYW43_BT_PATCH_LAUNCH_DELAY_MS
-#if CYW43_CHIP_55500
-// Value from Zephyr's Infineon driver.
-#define CYW43_BT_PATCH_LAUNCH_DELAY_MS (270)
-#else
 #define CYW43_BT_PATCH_LAUNCH_DELAY_MS (10)
-#endif
 #endif
 
 // Number of times to try the first HCI_Reset.
