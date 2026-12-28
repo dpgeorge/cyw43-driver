@@ -14,6 +14,10 @@
 
 #if !CYW43_USE_SPI
 
+#if CYW43_SDIO_F2_BLOCK_SIZE < 64 || CYW43_SDIO_F2_BLOCK_SIZE > 512 || (CYW43_SDIO_F2_BLOCK_SIZE & (CYW43_SDIO_F2_BLOCK_SIZE - 1))
+#error "CYW43_SDIO_F2_BLOCK_SIZE must be a power of 2 from 64 to 512"
+#endif
+
 static inline uint32_t cyw43_sdio_arg_pack(bool write, uint32_t fn, bool block_mode, bool inc, uint32_t addr, uint32_t len) {
     return write << 31 | fn << 28 | block_mode << 27 | inc << 26 | addr << 9 | len;
 }
@@ -42,8 +46,8 @@ static int cyw43_sdio_cmd53(bool write, uint32_t fn, uint32_t addr, size_t len, 
         len = (len + CYW43_SDIO_CMD53_BYTE_MODE_DATA_ALIGN - 1) & ~(CYW43_SDIO_CMD53_BYTE_MODE_DATA_ALIGN - 1);
         len_arg = len & 0x1ff; // 512 is represented as 0
     } else {
-        // Use SDIO block mode.  Block size is configured as SDIO_64B_BLOCK.
-        block_size = 64;
+        // Use SDIO block mode, with the block size configured for the function.
+        block_size = fn == WLAN_FUNCTION ? CYW43_SDIO_F2_BLOCK_SIZE : 64;
         block_mode = 1;
         len = (len + block_size - 1) & ~(block_size - 1);
         len_arg = len / block_size;

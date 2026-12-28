@@ -120,6 +120,7 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
 #define BDC_HEADER_LEN (sizeof(struct sdpcm_bdc_header_t))
 
 #define SDIO_FUNCTION2_WATERMARK    (0x10008)
+#define SDIO_FRAME_CONTROL          (0x1000D)
 #define SDIO_BACKPLANE_ADDRESS_LOW  (0x1000a)
 #define SDIO_BACKPLANE_ADDRESS_MID  (0x1000b)
 #define SDIO_BACKPLANE_ADDRESS_HIGH (0x1000c)
@@ -1243,8 +1244,18 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
         sz_align = (sz_align + 7) & ~7;
     } else if (sz_align <= 16) {
         sz_align = (sz_align + 15) & ~15;
-    } else {
+    } else if (sz_align <= 512) {
         sz_align = (sz_align + 63) & ~63;
+    } else {
+        // Block mode pads the transfer to a whole number of blocks.
+        sz_align = (sz_align + CYW43_SDIO_F2_BLOCK_SIZE - 1) & ~(CYW43_SDIO_F2_BLOCK_SIZE - 1);
+    }
+    if (4 + sz_align > sizeof(self->spid_buf)) {
+        // The frame doesn't fit in the buffer (or the size is less than the header read).
+        // Tell the chip to discard the rest of it.
+        CYW43_WARN("rx frame too big: %u\n", hdr[0]);
+        cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SDIO_FRAME_CONTROL, 1 << 0);
+        return -1;
     }
     cyw43_read_bytes(self, WLAN_FUNCTION, 0, sz_align, self->spid_buf + 4);
     memcpy(self->spid_buf, hdr, 4);
@@ -1936,8 +1947,8 @@ backplane_up:
 
     cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_BLKSIZE_0, SDIO_64B_BLOCK);
     cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_F1BLKSIZE_0, SDIO_64B_BLOCK);
-    cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_F2BLKSIZE_0, SDIO_64B_BLOCK);
-    cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_F2BLKSIZE_1, 0);
+    cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_F2BLKSIZE_0, CYW43_SDIO_F2_BLOCK_SIZE & 0xff);
+    cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_F2BLKSIZE_1, CYW43_SDIO_F2_BLOCK_SIZE >> 8);
 
     // Enable/Disable Client interrupts
     cyw43_write_reg_u8(self, BUS_FUNCTION, SDIOD_CCCR_INTEN, INTR_CTL_MASTER_EN | INTR_CTL_FUNC1_EN | INTR_CTL_FUNC2_EN);

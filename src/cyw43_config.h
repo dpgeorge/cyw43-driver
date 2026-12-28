@@ -33,6 +33,18 @@
 #define CYW43_SDIO_CMD53_BYTE_MODE_DATA_ALIGN (4)
 #endif
 
+// SDIO block size for WLAN data (function 2).  CMD53 transfers longer than 512 bytes use block
+// mode, padded to a whole number of blocks.  Bigger blocks mean fewer gaps between blocks on
+// the bus and less work per block for the host.  Must be a power of 2 from 64 to 512.  Linux
+// uses 256 for the CYW55500, and measured on a CYW55513 that's faster than 64 or 512.
+#ifndef CYW43_SDIO_F2_BLOCK_SIZE
+#if CYW43_CHIP_55500
+#define CYW43_SDIO_F2_BLOCK_SIZE (256)
+#else
+#define CYW43_SDIO_F2_BLOCK_SIZE (64)
+#endif
+#endif
+
 // The following pins can be defined, depending on the configuration:
 // - CYW43_PIN_RFSW_VDD         - RF-switch power (active high)
 // - CYW43_PIN_RFSW_SELECT      - RF-switch select
