@@ -2504,6 +2504,8 @@ int cyw43_ll_wifi_scan(cyw43_ll_t *self_in, cyw43_wifi_scan_options_t *opts) {
     return 0;
 }
 
+static void cyw43_ll_wifi_join_last_ssid(cyw43_int_t *self, const uint8_t *bssid, uint32_t channel);
+
 int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid, size_t key_len, const uint8_t *key, uint32_t auth_type, const uint8_t *bssid, uint32_t channel) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
 
@@ -2598,10 +2600,18 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid
     cyw43_put_le32(self->last_ssid_joined, ssid_len);
     memcpy(self->last_ssid_joined + 4, ssid, ssid_len);
 
+    cyw43_ll_wifi_join_last_ssid(self, bssid, channel);
+
+    return 0;
+}
+
+// Start joining the network in last_ssid_joined, optionally only the AP with the given BSSID (and,
+// if channel isn't CYW43_CHANNEL_NONE, on that channel).
+static void cyw43_ll_wifi_join_last_ssid(cyw43_int_t *self, const uint8_t *bssid, uint32_t channel) {
     if (bssid) {
-        memset(buf, 0, 4 + 32 + 20 + 14);
-        cyw43_put_le32(buf, ssid_len);
-        memcpy(buf + 4, ssid, ssid_len);
+        uint8_t buf[4 + 32 + 20 + 14];
+        memset(buf, 0, sizeof(buf));
+        memcpy(buf, self->last_ssid_joined, 4 + self->last_ssid_joined[0]); // length (at most 32), SSID
 
         // scan params
         buf[4 + 32] = 0; // scan_type
@@ -2626,14 +2636,12 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid
 
         // join the AP
         CYW43_VDEBUG("Join AP\n");
-        cyw43_write_iovar_n(self, "join", 4 + 32 + 20 + 14, buf, WWD_STA_INTERFACE);
+        cyw43_write_iovar_n(self, "join", sizeof(buf), buf, WWD_STA_INTERFACE);
     } else {
         // join SSID
         CYW43_VDEBUG("Set ssid\n");
         cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_SSID, 36, self->last_ssid_joined, WWD_STA_INTERFACE);
     }
-
-    return 0;
 }
 
 void cyw43_ll_wifi_set_wpa_auth(cyw43_ll_t *self_in) {
@@ -2641,9 +2649,9 @@ void cyw43_ll_wifi_set_wpa_auth(cyw43_ll_t *self_in) {
     cyw43_set_ioctl_u32(self, WLC_SET_WPA_AUTH, CYW43_WPA_AUTH_PSK, WWD_STA_INTERFACE);
 }
 
-void cyw43_ll_wifi_rejoin(cyw43_ll_t *self_in) {
+void cyw43_ll_wifi_rejoin(cyw43_ll_t *self_in, const uint8_t *bssid, uint32_t channel) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
-    cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_SSID, 36, self->last_ssid_joined, WWD_STA_INTERFACE);
+    cyw43_ll_wifi_join_last_ssid(self, bssid, channel);
 }
 
 int cyw43_ll_wifi_get_bssid(cyw43_ll_t *self_in, uint8_t *bssid) {

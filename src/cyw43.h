@@ -111,6 +111,9 @@ typedef struct _cyw43_t {
     bool pend_disassoc;
     bool pend_rejoin;
     bool pend_rejoin_wpa;
+    bool join_by_bssid; // the current join is to the AP join_bssid, on join_channel if given
+    uint8_t join_bssid[6];
+    uint32_t join_channel;
 
     // AP settings
     uint32_t ap_auth;

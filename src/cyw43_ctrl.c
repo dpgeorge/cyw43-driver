@@ -238,7 +238,7 @@ static void cyw43_poll_func(void) {
 
     if (self->pend_rejoin) {
         self->pend_rejoin = false;
-        cyw43_ll_wifi_rejoin(&self->cyw43_ll);
+        cyw43_ll_wifi_rejoin(&self->cyw43_ll, self->join_by_bssid ? self->join_bssid : NULL, self->join_channel);
         self->wifi_join_state = WIFI_JOIN_STATE_ACTIVE;
     }
 
@@ -676,6 +676,13 @@ int cyw43_wifi_join(cyw43_t *self, size_t ssid_len, const uint8_t *ssid, size_t 
         CYW43_THREAD_EXIT;
         return ret;
     }
+
+    // Remember the AP and channel, for a rejoin.
+    self->join_by_bssid = bssid != NULL;
+    if (bssid != NULL) {
+        memcpy(self->join_bssid, bssid, 6);
+    }
+    self->join_channel = channel;
 
     ret = cyw43_ll_wifi_join(&self->cyw43_ll, ssid_len, ssid, key_len, key, auth_type, bssid, channel);
 
