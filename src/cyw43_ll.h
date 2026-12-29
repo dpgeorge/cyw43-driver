@@ -65,9 +65,13 @@
 #define CYW43_EV_PSK_SUP                (46)
 #define CYW43_EV_ICV_ERROR              (49)
 #define CYW43_EV_ESCAN_RESULT           (69)
+#define CYW43_EV_PROBRESP_MSG           (71)
 #define CYW43_EV_CSA_COMPLETE_IND       (80)
 #define CYW43_EV_ASSOC_REQ_IE           (87)
 #define CYW43_EV_ASSOC_RESP_IE          (88)
+#define CYW43_EV_EXT_AUTH_REQ           (187)
+#define CYW43_EV_EXT_AUTH_FRAME_RX      (188)
+#define CYW43_EV_MGMT_FRAME_TXSTATUS    (189)
 
 // Event reason values, for CYW43_EV_LINK
 #define CYW43_REASON_LINK_BCN_LOSS      (1)
@@ -247,7 +251,10 @@ typedef struct _cyw43_async_event_t {
     uint32_t event_type;
     uint32_t status;
     uint32_t reason;
-    uint8_t _1[30];
+    uint32_t auth_type;
+    uint32_t datalen;   // length of the event data in u, which follows
+    uint8_t addr[6];
+    uint8_t ifname[16];
     uint8_t interface;
     uint8_t _2;
     union {
@@ -304,6 +311,11 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self, size_t ssid_len, const uint8_t *ssid, s
 void cyw43_ll_wifi_set_wpa_auth(cyw43_ll_t *self);
 void cyw43_ll_wifi_rejoin(cyw43_ll_t *self, const uint8_t *bssid, uint32_t channel);
 int cyw43_ll_wifi_get_bssid(cyw43_ll_t *self_in, uint8_t *bssid);
+#if CYW43_ENABLE_SAE_HOST
+int cyw43_ll_wifi_send_auth_frame(cyw43_ll_t *self_in, const uint8_t *bssid, uint32_t packet_id, size_t len, const uint8_t *body);
+int cyw43_ll_wifi_set_pmk(cyw43_ll_t *self_in, size_t len, const uint8_t *pmk);
+int cyw43_ll_wifi_set_auth_status(cyw43_ll_t *self_in, bool success, const uint8_t *bssid, size_t ssid_len, const uint8_t *ssid, const uint8_t *pmkid);
+#endif
 
 int cyw43_ll_wifi_ap_init(cyw43_ll_t *self, size_t ssid_len, const uint8_t *ssid, uint32_t auth, size_t key_len, const uint8_t *key, uint32_t channel);
 int cyw43_ll_wifi_ap_set_up(cyw43_ll_t *self, bool up);

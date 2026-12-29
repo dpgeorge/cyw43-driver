@@ -21,6 +21,9 @@
 #endif
 
 #include "cyw43_ll.h"
+#if CYW43_ENABLE_SAE_HOST
+#include "cyw43_sae.h"
+#endif
 #include <string.h>
 
 /** \addtogroup cyw43_driver
@@ -148,6 +151,13 @@ typedef struct _cyw43_t {
 
     #if CYW43_ENABLE_BLUETOOTH
     bool bt_loaded;
+    #endif
+
+    #if CYW43_ENABLE_SAE_HOST
+    bool sae_rejoin_h2e; // the association failed and the join will be tried again with H2E
+    bool sae_timer_active;
+    uint32_t sae_timer_deadline_ms;
+    cyw43_sae_sta_t sae_sta;
     #endif
 } cyw43_t;
 
@@ -425,6 +435,19 @@ int cyw43_wifi_join(cyw43_t *self, size_t ssid_len, const uint8_t *ssid, size_t 
  * \return 0 on success
  */
 int cyw43_wifi_leave(cyw43_t *self, int itf);
+
+#if CYW43_ENABLE_SAE_HOST
+/*!
+ * \brief Do pending work for a WPA3 (SAE) join
+ *
+ * The port must call this soon after CYW43_SAE_SCHEDULE_WORK() is invoked, and after the time
+ * given to CYW43_SAE_SCHEDULE_WORK_AFTER_MS(ms) has passed, from a context that can take a while
+ * (up to a few hundred milliseconds) and allocate memory, and without the driver lock held.
+ *
+ * \param self the driver state object. This should always be \c &cyw43_state
+ */
+void cyw43_wifi_sae_process(cyw43_t *self);
+#endif
 
 /*!
  * \brief Enable or disable WiFi roaming on the STA interface

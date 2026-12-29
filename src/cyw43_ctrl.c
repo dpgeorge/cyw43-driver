@@ -54,6 +54,9 @@ uint32_t cyw43_sleep;
 #endif
 
 static void cyw43_poll_func(void);
+#if CYW43_ENABLE_SAE_HOST
+static const cyw43_sae_sta_callbacks_t cyw43_sae_sta_callbacks;
+#endif
 static void cyw43_wifi_ap_init(cyw43_t *self);
 static void cyw43_wifi_ap_set_up(cyw43_t *self, bool up);
 
@@ -94,6 +97,10 @@ void cyw43_init(cyw43_t *self) {
     #if CYW43_ENABLE_BLUETOOTH
     self->bt_loaded = false;
     #endif
+
+    #if CYW43_ENABLE_SAE_HOST
+    cyw43_sae_sta_init(&self->sae_sta, &cyw43_sae_sta_callbacks, self, cyw43_hal_random, NULL);
+    #endif
 }
 
 void cyw43_deinit(cyw43_t *self) {
@@ -113,6 +120,11 @@ void cyw43_deinit(cyw43_t *self) {
     #endif
     #if !CYW43_USE_SPI
     cyw43_sdio_deinit();
+    #endif
+
+    #if CYW43_ENABLE_SAE_HOST
+    // Free the SAE state before cyw43_init resets it.
+    cyw43_sae_sta_stop(&self->sae_sta);
     #endif
 
     // Power off the WLAN chip and make sure all state is reset.
@@ -377,11 +389,23 @@ void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev) 
     } else if (ev->event_type == CYW43_EV_SET_SSID) {
         if (ev->status == 0) {
             // Success setting SSID
+            #if CYW43_ENABLE_SAE_HOST
+            self->sae_rejoin_h2e = false;
+            #endif
         } else if (ev->status == 3 && ev->reason == 0) {
             self->wifi_join_state = WIFI_JOIN_STATE_NONET;
             // No matching SSID found (could be out of range, or down)
-        } else {
-            // Other failure setting SSID
+        #if CYW43_ENABLE_SAE_HOST
+        } else if (self->sae_rejoin_h2e) {
+            // The AP refused the association after SAE by hunting-and-pecking: try again, this
+            // time with hash-to-element.
+            CYW43_DEBUG("rejoin with SAE hash-to-element\n");
+            self->sae_rejoin_h2e = false;
+            self->pend_rejoin = true;
+            cyw43_schedule_internal_poll_dispatch(cyw43_poll_func);
+        #endif
+        } else if ((self->wifi_join_state & WIFI_JOIN_STATE_KIND_MASK) != WIFI_JOIN_STATE_BADAUTH) {
+            // Other failure setting SSID (keep an earlier, more specific, bad-auth state)
             CYW43_DEBUG("link error status %u\n", (unsigned int)ev->status);
             self->wifi_join_state = WIFI_JOIN_STATE_FAIL;
         }
@@ -443,6 +467,23 @@ void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev) 
         self->pend_rejoin = true;
         self->pend_rejoin_wpa = false;
         cyw43_schedule_internal_poll_dispatch(cyw43_poll_func);
+    #if CYW43_ENABLE_SAE_HOST
+    } else if (ev->event_type == CYW43_EV_ASSOC && ev->interface == CYW43_ITF_STA) {
+        // For a failed association, the reason is the IEEE 802.11 status code.
+        if (ev->status == 1 && cyw43_sae_sta_assoc_failed(&self->sae_sta, ev->addr, ev->reason)) {
+            self->sae_rejoin_h2e = true;
+        }
+    } else if ((ev->event_type == CYW43_EV_PROBRESP_MSG
+                || ev->event_type == CYW43_EV_EXT_AUTH_REQ
+                || ev->event_type == CYW43_EV_EXT_AUTH_FRAME_RX
+                || ev->event_type == CYW43_EV_MGMT_FRAME_TXSTATUS)
+               && ev->interface == CYW43_ITF_STA) {
+        // The firmware wants the host to do SAE.  Only copy the event here: the work is done by
+        // cyw43_wifi_sae_process, which the port calls later.
+        if (cyw43_sae_sta_event(&self->sae_sta, ev->event_type, ev->status, (const uint8_t *)&ev->u, ev->datalen)) {
+            CYW43_SAE_SCHEDULE_WORK();
+        }
+    #endif
     }
 
     if (self->wifi_join_state == WIFI_JOIN_STATE_ALL) {
@@ -677,6 +718,19 @@ int cyw43_wifi_join(cyw43_t *self, size_t ssid_len, const uint8_t *ssid, size_t 
         return ret;
     }
 
+    #if CYW43_ENABLE_SAE_HOST
+    // Get ready to answer the firmware's request for SAE, which comes soon after the join starts.
+    self->sae_rejoin_h2e = false;
+    if (auth_type == CYW43_AUTH_WPA3_SAE_AES_PSK || auth_type == CYW43_AUTH_WPA3_WPA2_AES_PSK) {
+        if (cyw43_sae_sta_start(&self->sae_sta, self->mac, key, key_len) != 0) {
+            CYW43_THREAD_EXIT;
+            return -CYW43_EINVAL;
+        }
+    } else {
+        cyw43_sae_sta_stop(&self->sae_sta);
+    }
+    #endif
+
     // Remember the AP and channel, for a rejoin.
     self->join_by_bssid = bssid != NULL;
     if (bssid != NULL) {
@@ -706,12 +760,83 @@ int cyw43_wifi_leave(cyw43_t *self, int itf) {
     CYW43_THREAD_ENTER;
     if (itf == CYW43_ITF_STA) {
         self->wifi_join_state = 0x0000;
+        #if CYW43_ENABLE_SAE_HOST
+        self->sae_rejoin_h2e = false;
+        cyw43_sae_sta_stop(&self->sae_sta);
+        #endif
     }
     // Disassociate with SSID
     int ret = cyw43_ioctl(self, CYW43_IOCTL_SET_DISASSOC, 0, NULL, itf);
     CYW43_THREAD_EXIT;
     return ret;
 }
+
+#if CYW43_ENABLE_SAE_HOST
+
+static int cyw43_sae_send_auth(void *ctx, const uint8_t *bssid, uint32_t packet_id, const uint8_t *body, size_t len) {
+    cyw43_t *self = ctx;
+    if (self->trace_flags & CYW43_TRACE_ASYNC_EV) {
+        CYW43_PRINTF("[% 8d] SAE TX seq=%u len=%u id=%u to %02x:%02x:%02x:%02x:%02x:%02x\n", (int)cyw43_hal_ticks_ms(),
+            body[2], (unsigned int)len, (unsigned int)packet_id, bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+    }
+    CYW43_THREAD_ENTER;
+    int ret = cyw43_ll_wifi_send_auth_frame(&self->cyw43_ll, bssid, packet_id, len, body);
+    CYW43_THREAD_EXIT;
+    return ret;
+}
+
+static void cyw43_sae_finish(void *ctx, int result, const uint8_t *bssid, size_t ssid_len, const uint8_t *ssid,
+    const uint8_t *pmk, const uint8_t *pmkid) {
+    cyw43_t *self = ctx;
+    if (self->trace_flags & CYW43_TRACE_ASYNC_EV) {
+        CYW43_PRINTF("[% 8d] SAE result=%d\n", (int)cyw43_hal_ticks_ms(), result);
+    }
+    CYW43_THREAD_ENTER;
+    if (result == CYW43_SAE_RESULT_SUCCESS) {
+        // Give the firmware the PMK for the 4-way handshake, then let it associate.
+        cyw43_ll_wifi_set_pmk(&self->cyw43_ll, CYW43_SAE_PMK_LEN, pmk);
+        cyw43_ll_wifi_set_auth_status(&self->cyw43_ll, true, bssid, ssid_len, ssid, pmkid);
+    } else {
+        CYW43_DEBUG("SAE failed %d\n", result);
+        cyw43_ll_wifi_set_auth_status(&self->cyw43_ll, false, bssid, ssid_len, ssid, NULL);
+        // Stop the firmware retrying, then report the failure.
+        cyw43_ll_ioctl(&self->cyw43_ll, CYW43_IOCTL_SET_DISASSOC, 0, NULL, CYW43_ITF_STA);
+        self->wifi_join_state = result == CYW43_SAE_RESULT_BADAUTH ? WIFI_JOIN_STATE_BADAUTH : WIFI_JOIN_STATE_FAIL;
+    }
+    CYW43_THREAD_EXIT;
+}
+
+static void cyw43_sae_set_timer(void *ctx, uint32_t ms) {
+    cyw43_t *self = ctx;
+    self->sae_timer_active = ms != 0;
+    if (ms != 0) {
+        self->sae_timer_deadline_ms = cyw43_hal_ticks_ms() + ms;
+        CYW43_SAE_SCHEDULE_WORK_AFTER_MS(ms);
+    }
+}
+
+static const cyw43_sae_sta_callbacks_t cyw43_sae_sta_callbacks = {
+    .send_auth = cyw43_sae_send_auth,
+    .finish = cyw43_sae_finish,
+    .set_timer = cyw43_sae_set_timer,
+};
+
+void cyw43_wifi_sae_process(cyw43_t *self) {
+    uint32_t t0 = cyw43_hal_ticks_ms();
+    cyw43_sae_sta_process(&self->sae_sta);
+    if (self->sae_timer_active && (int32_t)(cyw43_hal_ticks_ms() - self->sae_timer_deadline_ms) >= 0) {
+        self->sae_timer_active = false;
+        if (self->trace_flags & CYW43_TRACE_ASYNC_EV) {
+            CYW43_PRINTF("[% 8d] SAE timeout\n", (int)cyw43_hal_ticks_ms());
+        }
+        cyw43_sae_sta_timeout(&self->sae_sta);
+    }
+    if (self->trace_flags & CYW43_TRACE_ASYNC_EV) {
+        CYW43_PRINTF("[% 8d] SAE work took %u ms\n", (int)cyw43_hal_ticks_ms(), (unsigned int)(cyw43_hal_ticks_ms() - t0));
+    }
+}
+
+#endif // CYW43_ENABLE_SAE_HOST
 
 int cyw43_wifi_set_roam_enabled(cyw43_t *self, bool enabled) {
     // "roam_off" is a string-named iovar rather than a numbered ioctl, so it is

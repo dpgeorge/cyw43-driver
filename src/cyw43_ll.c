@@ -828,6 +828,16 @@ static cyw43_async_event_t *cyw43_ll_parse_async_event(size_t len, uint8_t *buf)
     ev->event_type = cyw43_be32toh(ev->event_type);
     ev->status = cyw43_be32toh(ev->status);
     ev->reason = cyw43_be32toh(ev->reason);
+    ev->auth_type = cyw43_be32toh(ev->auth_type);
+    ev->datalen = cyw43_be32toh(ev->datalen);
+
+    // Don't let the event data run past what was received.
+    size_t data_ofs = offsetof(cyw43_async_event_t, u) - 2;
+    if (len < data_ofs) {
+        ev->datalen = 0;
+    } else if (ev->datalen > len - data_ofs) {
+        ev->datalen = len - data_ofs;
+    }
 
     // Parse additional type-specific event data
     if (ev->event_type == CYW43_EV_ESCAN_RESULT && ev->status == CYW43_STATUS_PARTIAL) {
@@ -2347,17 +2357,51 @@ int cyw43_ll_wifi_on(cyw43_ll_t *self_in, uint32_t country) {
         cyw43_delay_us(150000 - dt);
     }
 
-    // Clear all async events
-    memset(buf + 18 + 4, 0xff, 19); // enable them all
-    #define CLR_EV(b, i) b[18 + 4 + i / 8] &= ~(1 << (i % 8))
-    CLR_EV(buf, 20); // tx fail
-    CLR_EV(buf, 40); // radio
-    CLR_EV(buf, 44); // probe request
-    CLR_EV(buf, 54); // interface change
-    CLR_EV(buf, 71); // probe response
-    #undef CLR_EV
+    // Enable all async events except for a few
+    #define EV_MASK_LEN (19) // events 0-151, as many as "event_msgs" can take
+    #if CYW43_ENABLE_SAE_HOST
+    #define EV_MASK_EXT_LEN (24) // events 0-191, for the events that external SAE needs
+    #else
+    #define EV_MASK_EXT_LEN EV_MASK_LEN
+    #endif
+    uint8_t ev_mask[EV_MASK_EXT_LEN];
+    memset(ev_mask, 0xff, EV_MASK_LEN);
+    memset(ev_mask + EV_MASK_LEN, 0, EV_MASK_EXT_LEN - EV_MASK_LEN);
+    #define CLR_EV(b, i) b[i / 8] &= ~(1 << (i % 8))
+    #define SET_EV(b, i) b[i / 8] |= 1 << (i % 8)
+    CLR_EV(ev_mask, 20); // tx fail
+    CLR_EV(ev_mask, 40); // radio
+    CLR_EV(ev_mask, 44); // probe request
+    CLR_EV(ev_mask, 54); // interface change
+    CLR_EV(ev_mask, 71); // probe response
     memcpy(buf, "bsscfg:event_msgs", 18);
-    cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, 18 + 4 + 19, buf, WWD_STA_INTERFACE);
+    cyw43_put_le32(buf + 18, 0);
+    memcpy(buf + 18 + 4, ev_mask, EV_MASK_LEN);
+    cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, 18 + 4 + EV_MASK_LEN, buf, WWD_STA_INTERFACE);
+
+    #if CYW43_ENABLE_SAE_HOST
+    // The events for external SAE are past the end of the mask that "event_msgs" can set, so set
+    // the mask again with "event_msgs_ext": bsscfg index, then {version, command, length,
+    // max get size, mask}.
+    // The firmware sends the target AP's beacon with a probe response event just before asking for
+    // SAE, which says whether the AP supports hash-to-element.
+    SET_EV(ev_mask, CYW43_EV_PROBRESP_MSG);
+    SET_EV(ev_mask, CYW43_EV_EXT_AUTH_REQ);
+    SET_EV(ev_mask, CYW43_EV_EXT_AUTH_FRAME_RX);
+    SET_EV(ev_mask, CYW43_EV_MGMT_FRAME_TXSTATUS);
+    memcpy(buf, "bsscfg:event_msgs_ext", 22);
+    cyw43_put_le32(buf + 22, 0);
+    buf[22 + 4] = 1; // version
+    buf[22 + 5] = 3; // command: set mask
+    buf[22 + 6] = EV_MASK_EXT_LEN;
+    buf[22 + 7] = 0;
+    memcpy(buf + 22 + 8, ev_mask, EV_MASK_EXT_LEN);
+    cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, 22 + 8 + EV_MASK_EXT_LEN, buf, WWD_STA_INTERFACE);
+    #endif
+    #undef CLR_EV
+    #undef SET_EV
+    #undef EV_MASK_LEN
+    #undef EV_MASK_EXT_LEN
 
     cyw43_delay_ms(CYW43_COMMAND_SETTLE_MS);
 
@@ -2562,7 +2606,8 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid
         cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_WSEC_PMK, 4 + CYW43_WPA_MAX_PASSWORD_LEN, buf, WWD_STA_INTERFACE); // 68, see wsec_pmk_t
     }
 
-    if (wpa_auth == CYW43_WPA3_AUTH_SAE_PSK) {
+    if (wpa_auth == CYW43_WPA3_AUTH_SAE_PSK && !CYW43_ENABLE_SAE_HOST) {
+        // With CYW43_ENABLE_SAE_HOST the host does SAE, and the firmware doesn't need the password.
         memset(buf, 0, 2 + CYW43_WPA_SAE_MAX_PASSWORD_LEN);
         cyw43_put_le16(buf, key_len);
         memcpy(buf + 2, key, key_len);
@@ -2577,7 +2622,15 @@ int cyw43_ll_wifi_join(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *ssid
     // set auth type
     CYW43_VDEBUG("Setting auth\n");
     cyw43_set_ioctl_u32(self, WLC_SET_AUTH, (wpa_auth == CYW43_WPA3_AUTH_SAE_PSK) ? AUTH_TYPE_SAE : AUTH_TYPE_OPEN, WWD_STA_INTERFACE);
-    cyw43_write_iovar_u32(self, "mfp", (wpa_auth == CYW43_WPA2_AUTH_PSK || wpa_auth == CYW43_WPA3_AUTH_SAE_PSK) ? MFP_CAPABLE : MFP_NONE, WWD_STA_INTERFACE);
+    uint32_t mfp = (wpa_auth == CYW43_WPA2_AUTH_PSK || wpa_auth == CYW43_WPA3_AUTH_SAE_PSK) ? MFP_CAPABLE : MFP_NONE;
+    #if CYW43_ENABLE_SAE_HOST
+    if (auth_type == CYW43_AUTH_WPA3_SAE_AES_PSK) {
+        // A WPA3-only AP can refuse a station that only offers MFP, with status 45 (invalid RSN
+        // capabilities), as the CYW43439 firmware does.
+        mfp = MFP_REQUIRED;
+    }
+    #endif
+    cyw43_write_iovar_u32(self, "mfp", mfp, WWD_STA_INTERFACE);
 
     // set WPA auth mode
     CYW43_VDEBUG("Setting wpa auth 0x%x\n", wpa_auth);
@@ -2658,6 +2711,97 @@ int cyw43_ll_wifi_get_bssid(cyw43_ll_t *self_in, uint8_t *bssid) {
     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
     return cyw43_do_ioctl(self, SDPCM_GET, WLC_GET_BSSID, 6, bssid, WWD_STA_INTERFACE);
 }
+
+#if CYW43_ENABLE_SAE_HOST
+
+#define WLC_GET_CHANNEL (29)
+
+// Send an authentication frame to the AP, during a join.  body is the frame body, without the
+// 802.11 header.  The firmware reports whether it was acknowledged with WLC_E_MGMT_FRAME_TXSTATUS.
+int cyw43_ll_wifi_send_auth_frame(cyw43_ll_t *self_in, const uint8_t *bssid, uint32_t packet_id, size_t len, const uint8_t *body) {
+    cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
+    uint8_t *buf = &self->spid_buf[SDPCM_HEADER_LEN + 16];
+
+    // The frame goes out on the channel the join is using: channel_info_t {hw_channel,
+    // target_channel, scan_channel}.
+    memset(buf, 0, 12);
+    int ret = cyw43_do_ioctl(self, SDPCM_GET, WLC_GET_CHANNEL, 12, buf, WWD_STA_INTERFACE);
+    if (ret != 0) {
+        return ret;
+    }
+    uint32_t channel = cyw43_get_le32(buf);
+    if (channel == 0) {
+        channel = cyw43_get_le32(buf + 4);
+    }
+
+    // "mgmt_frame" takes wl_action_frame_t-like parameters: version, dwell time, length of the
+    // body, frame control, channel, destination, BSSID, (2 bytes padding), packet id, then the body.
+    #define MGMT_FRAME_VAR_LEN (11) // "mgmt_frame" and its null terminator
+    #define MGMT_FRAME_HDR_LEN (32)
+    if (SDPCM_HEADER_LEN + 16 + MGMT_FRAME_VAR_LEN + MGMT_FRAME_HDR_LEN + len > sizeof(self->spid_buf)) {
+        return -CYW43_EINVAL;
+    }
+    memcpy(buf, "mgmt_frame", MGMT_FRAME_VAR_LEN);
+    uint8_t *p = buf + MGMT_FRAME_VAR_LEN;
+    memset(p, 0, MGMT_FRAME_HDR_LEN);
+    cyw43_put_le32(p, 0); // version
+    cyw43_put_le32(p + 4, 100); // dwell time, ms
+    cyw43_put_le16(p + 8, len);
+    cyw43_put_le16(p + 10, 0x00b0); // frame control: authentication
+    cyw43_put_le16(p + 12, channel);
+    memcpy(p + 14, bssid, 6); // destination
+    memcpy(p + 20, bssid, 6);
+    cyw43_put_le32(p + 28, packet_id);
+    memcpy(p + MGMT_FRAME_HDR_LEN, body, len);
+    return cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, MGMT_FRAME_VAR_LEN + MGMT_FRAME_HDR_LEN + len, buf, WWD_STA_INTERFACE);
+    #undef MGMT_FRAME_VAR_LEN
+    #undef MGMT_FRAME_HDR_LEN
+}
+
+// Give the firmware the PMK, as raw bytes rather than a passphrase (wsec_pmk_t with flags 0).
+int cyw43_ll_wifi_set_pmk(cyw43_ll_t *self_in, size_t len, const uint8_t *pmk) {
+    cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
+    uint8_t *buf = &self->spid_buf[SDPCM_HEADER_LEN + 16];
+    if (len > CYW43_WPA_MAX_PASSWORD_LEN) {
+        return -CYW43_EINVAL;
+    }
+    memset(buf, 0, 4 + CYW43_WPA_MAX_PASSWORD_LEN);
+    cyw43_put_le16(buf, len);
+    cyw43_put_le16(buf + 2, 0);
+    memcpy(buf + 4, pmk, len);
+    int ret = cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_WSEC_PMK, 4 + CYW43_WPA_MAX_PASSWORD_LEN, buf, WWD_STA_INTERFACE);
+    memset(buf, 0, 4 + CYW43_WPA_MAX_PASSWORD_LEN);
+    return ret;
+}
+
+// Tell the firmware how the SAE exchange went, so it can go on to associate or give up.  The
+// parameters are wl_auth_req_status_t: flags, peer address, SSID length, SSID, PMKID.
+int cyw43_ll_wifi_set_auth_status(cyw43_ll_t *self_in, bool success, const uint8_t *bssid, size_t ssid_len, const uint8_t *ssid, const uint8_t *pmkid) {
+    cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
+    uint8_t *buf = &self->spid_buf[SDPCM_HEADER_LEN + 16];
+    #define AUTH_STATUS_VAR_LEN (12) // "auth_status" and its null terminator
+    #define WL_EXTAUTH_FAIL (3)
+    #define WL_EXTAUTH_SUCCESS (4)
+    if (ssid_len > 32) {
+        return -CYW43_EINVAL;
+    }
+    uint8_t *p = buf + AUTH_STATUS_VAR_LEN;
+    memcpy(buf, "auth_status", AUTH_STATUS_VAR_LEN);
+    memset(p, 0, 60);
+    cyw43_put_le16(p, success ? WL_EXTAUTH_SUCCESS : WL_EXTAUTH_FAIL);
+    memcpy(p + 2, bssid, 6);
+    cyw43_put_le32(p + 8, ssid_len);
+    memcpy(p + 12, ssid, ssid_len);
+    if (pmkid != NULL) {
+        memcpy(p + 44, pmkid, 16);
+    }
+    return cyw43_do_ioctl(self, SDPCM_SET, WLC_SET_VAR, AUTH_STATUS_VAR_LEN + 60, buf, WWD_STA_INTERFACE);
+    #undef AUTH_STATUS_VAR_LEN
+    #undef WL_EXTAUTH_FAIL
+    #undef WL_EXTAUTH_SUCCESS
+}
+
+#endif // CYW43_ENABLE_SAE_HOST
 
 /*******************************************************************************/
 // WiFi AP

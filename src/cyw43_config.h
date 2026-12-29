@@ -196,6 +196,29 @@
 #define CYW43_NETUTILS (0)
 #endif
 
+// Whether the host runs the WPA3 SAE exchange, for chips whose firmware can't (those with "sae_ext"
+// but not "sae" in their "cap" iovar, such as the CYW55500).  This needs mbedTLS, and the port must
+// provide:
+// - CYW43_SAE_SCHEDULE_WORK(), which arranges for cyw43_wifi_sae_process(&cyw43_state) to be
+//   called soon from a context that can take a while and allocate memory (not from cyw43_poll);
+// - CYW43_SAE_SCHEDULE_WORK_AFTER_MS(ms), which does the same but no sooner than ms milliseconds
+//   from now (later is fine), replacing any earlier request of this kind.  It is used to resend
+//   frames when the AP doesn't answer;
+// - int cyw43_hal_random(void *ctx, unsigned char *buf, size_t len), which fills buf with
+//   cryptographically secure random bytes and returns 0 (ctx is unused).
+#ifndef CYW43_ENABLE_SAE_HOST
+#define CYW43_ENABLE_SAE_HOST (0)
+#endif
+
+#if CYW43_ENABLE_SAE_HOST && !CYW43_CHIP_55500
+// Other chips do SAE in their firmware, given the password with "sae_password".
+#error "CYW43_ENABLE_SAE_HOST is only for the CYW55500"
+#endif
+
+#if CYW43_ENABLE_SAE_HOST && (!defined(CYW43_SAE_SCHEDULE_WORK) || !defined(CYW43_SAE_SCHEDULE_WORK_AFTER_MS))
+#error "CYW43_ENABLE_SAE_HOST needs the port to define CYW43_SAE_SCHEDULE_WORK() and CYW43_SAE_SCHEDULE_WORK_AFTER_MS(ms)"
+#endif
+
 // Use the WLAN MAC address that's stored in the chip, instead of getting one from cyw43_hal_get_mac.
 #ifndef CYW43_USE_OTP_MAC
 #define CYW43_USE_OTP_MAC (0)
