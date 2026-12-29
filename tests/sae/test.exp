@@ -1,0 +1,241 @@
+# Annex J.10 test vectors
+init: ok
+derive pwe: ok
+set commit: ok
+commit: ok
+process peer commit: ok
+kck: ok
+pmk: ok
+pmkid: ok
+pwe independent of rng: ok
+# hash-to-element test vectors
+init: ok
+derive pwe: ok
+pwe: ok
+h2e set: ok
+pwe with addresses swapped: ok
+identifier matters: ok
+ssid matters: ok
+40 passwords give valid elements: ok
+empty password rejected: ok
+# exchange: same password
+init: ok
+derive pwe: ok
+pwe matches: ok
+generate commits: ok
+write commits: ok
+process commits: ok
+pmk matches: ok
+pmkid matches: ok
+write confirms: ok
+send-confirm is 1: ok
+confirms accepted: ok
+bad confirm rejected: ok
+# exchange: different password
+init: ok
+derive pwe: ok
+pwe matches: ok
+generate commits: ok
+write commits: ok
+process commits: ok
+pmk matches: ok
+pmkid matches: ok
+write confirms: ok
+send-confirm is 1: ok
+confirms rejected: ok
+bad confirm rejected: ok
+# exchange: h2e, same password
+init: ok
+derive pwe: ok
+pwe matches: ok
+generate commits: ok
+write commits: ok
+process commits: ok
+pmk matches: ok
+pmkid matches: ok
+write confirms: ok
+send-confirm is 1: ok
+confirms accepted: ok
+bad confirm rejected: ok
+# exchange: h2e, different password
+init: ok
+derive pwe: ok
+pwe matches: ok
+generate commits: ok
+write commits: ok
+process commits: ok
+pmk matches: ok
+pmkid matches: ok
+write confirms: ok
+send-confirm is 1: ok
+confirms rejected: ok
+bad confirm rejected: ok
+# exchange: h2e against hunting-and-pecking
+init: ok
+derive pwe: ok
+pwe matches: ok
+generate commits: ok
+write commits: ok
+process commits: ok
+pmk matches: ok
+pmkid matches: ok
+write confirms: ok
+send-confirm is 1: ok
+confirms rejected: ok
+bad confirm rejected: ok
+# bad commits
+group 20: ok
+truncated: ok
+scalar 1: ok
+scalar r: ok
+element off curve: ok
+element x = p: ok
+reflected commit: ok
+valid commit: ok
+# anti-clogging token
+length: ok
+layout: ok
+h2e without token: ok
+h2e length: ok
+h2e layout: ok
+# station: same password
+request accepted: ok
+commit sent: ok
+not finished yet: ok
+ap accepts commit: ok
+ap commit queued: ok
+ap confirm queued: ok
+third frame dropped: ok
+confirm sent: ok
+finished once: ok
+result success: ok
+ap accepts confirm: ok
+pmk matches ap: ok
+pmkid matches ap: ok
+ssid: ok
+lock released for work: ok
+late frames ignored: ok
+new request accepted: ok
+new commit sent: ok
+request after stop ignored: ok
+# station: wrong password
+request accepted: ok
+commit sent: ok
+not finished yet: ok
+ap accepts commit: ok
+ap commit queued: ok
+ap confirm queued: ok
+third frame dropped: ok
+confirm sent: ok
+finished once: ok
+result badauth: ok
+ap rejects confirm: ok
+lock released for work: ok
+late frames ignored: ok
+request after failure ignored: ok
+request after stop ignored: ok
+# station: anti-clogging token
+commit resent with token: ok
+success: ok
+# station: failures
+unsupported group fails: ok
+frame before request ignored: ok
+frame from other address ignored: ok
+abort accepted: ok
+no finish on abort: ok
+invalid commit fails: ok
+tx ok ignored: ok
+resent 3 times: ok
+other packet id ignored: ok
+new commit per attempt: ok
+too many attempts fails: ok
+unanswered confirms give badauth: ok
+password too long: ok
+lock balanced: ok
+# station h2e choice: rsnxe with h2e
+beacon needs no work: ok
+commit uses h2e: ok
+ap accepts commit: ok
+confirm sent: ok
+success: ok
+# station h2e choice: no rsnxe
+beacon needs no work: ok
+commit uses hunting-and-pecking: ok
+ap accepts commit: ok
+confirm sent: ok
+success: ok
+# station h2e choice: h2e-only selector
+beacon needs no work: ok
+commit uses h2e: ok
+ap accepts commit: ok
+confirm sent: ok
+success: ok
+# station h2e choice: rsnxe without h2e
+beacon needs no work: ok
+commit uses hunting-and-pecking: ok
+ap accepts commit: ok
+confirm sent: ok
+success: ok
+# station h2e choice: beacon from another ap
+beacon needs no work: ok
+commit uses h2e: ok
+ap accepts commit: ok
+confirm sent: ok
+success: ok
+# station h2e: token and status
+commit resent with token container: ok
+success after token: ok
+raw token refused: ok
+overlong container refused: ok
+status 0 commit with h2e: h&p next: ok
+status 126 commit refused without h2e: ok
+other frames ignored: ok
+latest beacon counts: ok
+lock balanced: ok
+# station h2e: fallback after a refused association
+h&p from the beacon: ok
+other status: no retry: ok
+other ap: no retry: ok
+unspecified failure: retry: ok
+only once: ok
+retry uses h2e: ok
+no retry after h2e: ok
+next join goes by the beacon: ok
+no retry after failed exchange: ok
+lock balanced: ok
+# station h2e first
+beacon without h2e: h&p: ok
+h2e-only beacon: h2e: ok
+no beacon: h2e: ok
+h2e commit: ok
+refused: h&p commit, not finished: ok
+h&p works: ok
+next join: h&p: ok
+beacon overrides ssid: ok
+h&p again: ok
+assoc refused: retry: ok
+retry uses h2e: ok
+then h2e first again: ok
+second refusal fails: ok
+h&p commit answer: h&p commit: ok
+then works: ok
+wrong password: badauth: ok
+lock balanced: ok
+# station: resends
+timer set with commit: ok
+h2e commit resent: ok
+then h&p: ok
+h&p commit resent: ok
+then fails: ok
+timeout after finish ignored: ok
+h&p only: fails: ok
+timer set with confirm: ok
+confirm resent: ok
+then badauth: ok
+old confirm ignored: ok
+commit resent once: ok
+late answer works: ok
+timer stopped: ok
+busy ap: no h&p, fails: ok
+no timer callback: ok
+lock balanced: ok
