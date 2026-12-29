@@ -61,6 +61,14 @@ static void cyw43_ethernet_trace(cyw43_t *self, struct netif *netif, size_t len,
 
 static err_t cyw43_netif_output(struct netif *netif, struct pbuf *p) {
     cyw43_t *self = netif->state;
+    if (!netif_is_link_up(netif)) {
+        // lwIP still sends some frames while the link is down, such as DHCP and mDNS retries,
+        // because they're sent to the netif directly.  The WLAN would drop them, but it may be
+        // asserting flow control, for example during a join, and then waiting to send would block
+        // for a second or more.  So drop the frame here instead.  Report success, as the WLAN
+        // did, because mDNS retries a probe that fails to send every 250ms.
+        return ERR_OK;
+    }
     #if CYW43_NETUTILS
     if (self->trace_flags != 0) {
         cyw43_ethernet_trace(self, netif, (size_t)-1, p, NETUTILS_TRACE_IS_TX | NETUTILS_TRACE_NEWLINE);
