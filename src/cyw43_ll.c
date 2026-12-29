@@ -2692,6 +2692,16 @@ int cyw43_ll_wifi_ap_init(cyw43_ll_t *self_in, size_t ssid_len, const uint8_t *s
     // set channel
     cyw43_set_ioctl_u32(self, WLC_SET_CHANNEL, channel, WWD_STA_INTERFACE);
 
+    #if CYW43_CHIP_55500
+    // Disable OCE (Wi-Fi Optimized Connectivity Experience), which this chip's firmware enables by
+    // default.  With it enabled, the AP defers or skips its response to a probe request from a
+    // station that indicates FILS support, so stations that scan quickly, such as Linux with iwd
+    // on an Intel adapter, don't see the AP.  The "oce" iovar takes a bcm_iov_buf (version 1.1,
+    // length, command 1 = enable) holding an xtlv (id 1 = enable, length 1, value 0).
+    static const uint8_t oce_disable[16] = { 0x01, 0x01, 8, 0, 1, 0, 1, 0, 1, 0, 0 };
+    cyw43_write_iovar_n(self, "oce", sizeof(oce_disable), oce_disable, WWD_AP_INTERFACE);
+    #endif
+
     // set security type
     uint32_t wsec = auth;
     #if CYW43_CHIP_55500
